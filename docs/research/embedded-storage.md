@@ -1,13 +1,13 @@
 # Embedded storage for 6 million lines a year
 
-Research for [issue #5](https://github.com/eliobenigni7/TBMCraft/issues/5). Checked on 2026-12-27. This is a paper comparison: nothing was built or benchmarked. Figures are marked **sourced** or **estimate**.
+Research for [issue #5](https://github.com/eliobenigni7/CostCraft/issues/5). Checked on 2026-12-27. This is a paper comparison: nothing was built or benchmarked. Figures are marked **sourced** or **estimate**.
 
 ## Answer
 
 Keep the ZIP package. Store one immutable table part per source table and month, as an uncompressed ZIP entry that is compressed internally. Measure three options:
 
 1. **Parquet parts in the ZIP** (`parquet` 60.3.0). It has the strongest paper case: exact decimals, published sizes near 25-30 bytes a line, column and page skipping, monthly releases, and a format other tools can read. Use LZ4_RAW or GZIP, because its Zstandard codec is C code.
-2. **A small TBMCraft column encoding in the same ZIP.** Our code would be entirely safe Rust, with every count checked before allocation. Measure it to learn whether Parquet's dependency tree and open panic bugs are worth avoiding. The cost is owning a file format permanently.
+2. **A small CostCraft column encoding in the same ZIP.** Our code would be entirely safe Rust, with every count checked before allocation. Measure it to learn whether Parquet's dependency tree and open panic bugs are worth avoiding. The cost is owning a file format permanently.
 3. **SQLite as the whole file** (`rusqlite` 0.44.0, bundled). This is the control. It is the only one of the three that saves a change without rewriting the history. It is C code, and probably about three times larger.
 
 The container matters as much as the encoding. ProcessCraft's save path cannot be reused unchanged: it is capped at 128 MiB and holds the whole file in memory.
@@ -132,7 +132,7 @@ A reasonable rule: choose Parquet unless the own encoding is close in size and s
 
 ## Not confirmed
 
-- All sizes for TBMCraft data. The estimates borrow TPC-H's shape.
+- All sizes for CostCraft data. The estimates borrow TPC-H's shape.
 - LZ4_RAW and GZIP sizes. The published figures cover Snappy and Zstandard only.
 - Any speed for the own encoding, or for Parquet read through a stored ZIP entry.
 - Whether amounts fit 18 digits. If not, `INT64` is ruled out and 128-bit values are needed.
