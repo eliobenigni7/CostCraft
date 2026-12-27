@@ -1,4 +1,4 @@
-# What may TBMCraft ship and say about TBM taxonomies?
+# What may CostCraft ship and say about TBM taxonomies?
 
 Research for issue #4. Sources read on 27 December 2026. This is fact-finding, not legal advice. Points marked *Inference* are our reading, not something a source says.
 
@@ -6,15 +6,15 @@ Research for issue #4. Sources read on 27 December 2026. This is fact-finding, n
 
 - **Do not ship the TBM Council taxonomy.** This covers its lists, definitions, codes, diagrams and close paraphrases. The Council reserves all rights, its site terms bar modification, redistribution and commercial use, and no open licence was found.
 - **A copy in a government document does not free it.** The US budget guidance that reprints version 3.0 marks that material as the Council's copyright.
-- **What stays open.** TBMCraft can ship its own classification, written from scratch, plus an import that lets users load a taxonomy they are entitled to use. *Inference:* the user's rights then depend on their own terms with the Council.
-- **Best open bases.** FinOps FOCUS (CC BY 4.0) fits cloud services. The IT section of the US federal Product and Service Codes (PSC) fits towers, with a caveat about its origin. Neither covers cost pools, so TBMCraft should write those itself.
+- **What stays open.** CostCraft can ship its own classification, written from scratch, plus an import that lets users load a taxonomy they are entitled to use. *Inference:* the user's rights then depend on their own terms with the Council.
+- **Best open bases.** FinOps FOCUS (CC BY 4.0) fits cloud services. The IT section of the US federal Product and Service Codes (PSC) fits towers, with a caveat about its origin. Neither covers cost pools, so CostCraft should write those itself.
 - **Permission route.** No licensing programme was found. The terms allow exceptions the Council grants and give a contact address. A written request is the only visible route.
 
 ## Terms that apply to the taxonomy
 
 **Site terms.** The [terms of use](https://community.tbmcouncil.org/browse/termsofuse) name Apptio and the TBM Council together as owners or licensors. They allow internal, non-commercial use with notices kept. They forbid modification, distribution, use on another website or networked environment, and use that competes with the two entities. The [taxonomy page](https://www.tbmcouncil.org/taxonomy/) reserves all rights and links to those same terms.
 
-**Member terms.** The separate [terms and conditions](https://community.tbmcouncil.org/termsandconditions) say they grant no rights in Council intellectual property. They also bar using shared information to market or sell a derived product. A TBMCraft contributor who is a Council member should note this.
+**Member terms.** The separate [terms and conditions](https://community.tbmcouncil.org/termsandconditions) say they grant no rights in Council intellectual property. They also bar using shared information to market or sell a derived product. A CostCraft contributor who is a Council member should note this.
 
 **Notices in the documents.**
 
@@ -43,7 +43,7 @@ The US Copyright Office says ideas, methods, systems, names and short phrases ar
 
 *Inference:* the general method (cost sources flow to technology resources, then to services, then to consumers) and ordinary single labels such as "hardware" are low risk. Copying the full selection, order, hierarchy or definitions is not. EU and Italian law, including database rights, were not researched.
 
-## What TBMCraft may say
+## What CostCraft may say
 
 *Inference, based on the terms found:*
 
@@ -71,7 +71,7 @@ Fit ratings are our judgement (*inference*).
 
 ## Suggested position for the design
 
-1. Ship a small original starter classification with TBMCraft's own names, definitions and codes. Record how it was written, without the Council's text at hand.
+1. Ship a small original starter classification with CostCraft's own names, definitions and codes. Record how it was written, without the Council's text at hand.
 2. Include FOCUS service categories as a separate, credited data file.
 3. Treat every classification as user data: versioned, replaceable and importable.
 4. Keep Council content out of the repository, samples, tests, screenshots and prompts for agents.
