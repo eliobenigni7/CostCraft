@@ -10,4 +10,5 @@ Two applications can serve each other, and accounting has an exact method for it
 ## Consequences
 
 - The engine derives the order of cost objects from the allocations: an object passes cost on only after it has received everything from its peers. Users order only the rules of one object.
+- The cost of an object is net: what arrived, plus what peers passed to it, minus what it passed to peers. Its trace explains that net figure; what arrived can be traced on its own.
 - Models that need reciprocal charges are not served. Adding them later would change the meaning of the trace.

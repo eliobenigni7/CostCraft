@@ -1,0 +1,27 @@
+[workspace]
+members = ["crates/costcraft-core", "crates/costcraft-io", "apps/costcraft", "apps/costcraft-cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/eliobenigni7/CostCraft"
+
+[workspace.dependencies]
+costcraft-core = { path = "crates/costcraft-core" }
+costcraft-io = { path = "crates/costcraft-io" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# The engine works on 128-bit integers; unoptimised it makes tests and the dev app crawl.
+[profile.dev.package.costcraft-core]
+opt-level = 2

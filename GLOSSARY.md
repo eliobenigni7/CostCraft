@@ -8,7 +8,7 @@ The language of a cost model: how recorded technology spend becomes the cost of 
 
 **Cost model**:
 The one ordered set of tiers, cost objects and rules in a client's file. It changes over time; there are never two side by side.
-_Avoid_: Template, project
+_Avoid_: Project, template (a model without a client's data)
 
 **Tier**:
 One stage that cost passes through, in an order the model defines. Cost enters a tier only from the one before it, or from the ledger for the first.
@@ -35,6 +35,10 @@ _Avoid_: Connector, feed
 **Ledger line**:
 One recorded cost as it arrived from a source. It is never split or altered; its cost is what gets divided.
 _Avoid_: Transaction, record, cost item
+
+**Import**:
+The ledger lines one file brought into one version and period. It is added, removed or replaced whole.
+_Avoid_: Batch (outside the code), load
 
 **Ledger total**:
 The sum of all ledger lines of a version and period, including those that match nothing. Every tier reconciles to it.
@@ -96,6 +100,10 @@ _Avoid_: Scenario, dataset
 A set of changes laid over one version to answer a what-if question. Only a scenario can try different rules.
 _Avoid_: Version, simulation
 
+**Closed period**:
+A version and period whose lines, metrics and rates can no longer change, and which keeps the model it was closed with.
+_Avoid_: Locked, archived, snapshot
+
 **Taxonomy**:
 A classification applied to cost objects so that they can be compared across models. It labels them; it neither holds nor moves cost.
 _Avoid_: Tier, hierarchy
@@ -103,3 +111,13 @@ _Avoid_: Tier, hierarchy
 **Category**:
 One entry of a taxonomy.
 _Avoid_: Class, type
+
+### Working together
+
+**Proposal**:
+A set of changes prepared by an agent or a colleague, with a reason, that has no effect until the user approves it.
+_Avoid_: Suggestion, scenario (which answers a question and changes nothing)
+
+**Template**:
+A model without cost objects or data, copied into a new file to start from.
+_Avoid_: Cost model, library

@@ -1,0 +1,27 @@
+[package]
+name = "costcraft"
+description = "Offline, native desktop workbench for technology cost management."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "costcraft_app"
+
+[dependencies]
+costcraft-core.workspace = true
+costcraft-io.workspace = true
+# 0.37 is what the Craft suite uses (ADR 0011).
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+egui = { version = "0.37", default-features = false }
+rfd = "0.18"
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }
+tempfile = "3"
+
+[lints]
+workspace = true

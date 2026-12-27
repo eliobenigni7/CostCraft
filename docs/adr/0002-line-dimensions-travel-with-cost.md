@@ -10,4 +10,4 @@ A ledger line is assigned whole to one object of the first tier, and its cost th
 ## Consequences
 
 - A cost object holds cost broken down by dimension value, not one number. To bound this, only dimensions that some rule uses are carried.
-- The number of combinations drives time and memory. It must be part of the storage and memory measurements.
+- The number of combinations drives time and memory. A cost object keeps only the dimensions that a rule further on its own path still reads, and a calculation that would exceed 40 million flows is refused with the rule that causes it. [Measurements](../measurements.md) has the figures.
