@@ -1,6 +1,6 @@
 # How established costing tools allocate, and where they fail
 
-Research for [issue #6](https://github.com/eliobenigni7/TBMCraft/issues/6), December 2026. Public documentation only, paraphrased. Conclusions marked *(inference)* are ours, not a source's.
+Research for [issue #6](https://github.com/eliobenigni7/CostCraft/issues/6), December 2026. Public documentation only, paraphrased. Conclusions marked *(inference)* are ours, not a source's.
 
 ## Answer
 
@@ -135,7 +135,7 @@ Reciprocal solves N = 75,000 + 0.40 I and I = 60,000 + 0.25 N, giving N = 110,00
 - **Fixed tie-breaks accumulate.** Three separate lines of 10.00 give 10.02, 9.99, 9.99. Allocated as one 30.00 pool they give 10.00 each.
 - **Shares can move backwards.** Over drivers 6, 6, 2, an amount of 0.10 gives 0.04, 0.04, 0.02, but 0.11 gives 0.05, 0.05, 0.01.
 
-## Behaviours TBMCraft must take a position on
+## Behaviours CostCraft must take a position on
 
 Options seen in practice, or following from the examples; no decision implied.
 
