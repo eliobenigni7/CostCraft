@@ -3,16 +3,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use costcraft_core::*;
-use egui::{Ui, vec2};
+use egui::{Rect, Ui, pos2, vec2};
 
-use super::overview::{Trend, trend, trend_table};
 use crate::app::{Action, Cx};
 use crate::files::Ask;
 use crate::jobs::Memo;
 use crate::results::{Results, Stage, View};
+use crate::theme::{self, palette};
 use crate::widgets::{
-    Look, Sort, Table, bold, choose, empty, exact, num, page_title, percent, search, tabs, weak,
-    wide,
+    Look, Sort, Table, bold, choose, empty, exact, grouped, num, page_title, percent, ratio,
+    search, tabs, weak, wide,
 };
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -144,7 +144,7 @@ impl ResultsPage {
                 let trend = self.trend.get((results.key.clone(), tier.clone()), || {
                     trend(&results, tier, 200)
                 });
-                trend_table(ui, cx, trend, results.decimals(), f32::INFINITY);
+                trend_table(ui, cx, trend, results.decimals());
             }
         }
     }
@@ -229,10 +229,8 @@ impl ResultsPage {
                     if measured.is_some() {
                         row.text(bold(exact(lines.quantity_total)));
                         let unit = Decimal::ONE.mul_div(lines.cost_measured, lines.quantity_total);
-                        row.text(bold(
-                            unit.map_or("–".into(), |u| crate::widgets::grouped(u, decimals)),
-                        ))
-                        .on_hover_text("Over the cost objects whose quantity is known");
+                        row.text(bold(unit.map_or("–".into(), |u| grouped(u, decimals))))
+                            .on_hover_text("Over the cost objects whose quantity is known");
                     }
                     return;
                 };
@@ -361,7 +359,7 @@ impl ResultsPage {
             "A taxonomy labels cost objects; it does not move cost. Objects without a category \
              are listed as such.",
         );
-        let p = crate::theme::palette(ui);
+        let p = palette(ui);
         Table::new(
             "categories",
             vec![
@@ -563,4 +561,139 @@ fn category_lines(results: &Results, at: usize, taxonomy: &Taxonomy) -> Vec<Cate
             objects,
         })
         .collect()
+}
+
+/// Cost of the largest objects of a tier, month by month.
+struct Trend {
+    months: Vec<Period>,
+    rows: Vec<TrendRow>,
+    largest: Decimal,
+}
+
+struct TrendRow {
+    id: Option<Id>,
+    name: String,
+    values: Vec<Decimal>,
+}
+
+/// `most` objects by size over all months, then the rest together, then what never arrived.
+fn trend(results: &Results, tier: &str, most: usize) -> Trend {
+    let months: Vec<Period> = results.runs.iter().map(|r| r.key.period).collect();
+    let costs: Vec<_> = results
+        .runs
+        .iter()
+        .map(|r| tier_costs(&[r], tier))
+        .collect();
+    let mut sums: BTreeMap<&Id, Decimal> = BTreeMap::new();
+    for (id, cost) in costs.iter().flatten() {
+        *sums.entry(id).or_default() += cost.net();
+    }
+    let mut ids: Vec<(&Id, Decimal)> = sums.into_iter().collect();
+    ids.sort_by_key(|(id, net)| (std::cmp::Reverse(net.abs()), *id));
+    // A line for "1 other" would be longer than the object itself.
+    let keep = if ids.len() == most + 1 {
+        most + 1
+    } else {
+        most
+    };
+    let rest = ids.split_off(ids.len().min(keep));
+    let net = |month: usize, id: &Id| costs[month].get(id).map_or(Decimal::ZERO, ObjectCost::net);
+    let mut exact: Vec<(Option<Id>, String, Vec<Decimal>)> = ids
+        .iter()
+        .map(|(id, _)| {
+            let values = (0..months.len()).map(|m| net(m, id)).collect();
+            (
+                Some((*id).clone()),
+                results.object_name(id).to_string(),
+                values,
+            )
+        })
+        .collect();
+    if !rest.is_empty() {
+        let values = (0..months.len())
+            .map(|m| rest.iter().map(|(id, _)| net(m, id)).sum())
+            .collect();
+        exact.push((None, format!("{} others", rest.len()), values));
+    }
+    let mut rows: Vec<TrendRow> = exact
+        .iter()
+        .map(|(id, name, _)| TrendRow {
+            id: id.clone(),
+            name: name.clone(),
+            values: vec![],
+        })
+        .collect();
+    for month in 0..months.len() {
+        let column: Vec<Decimal> = exact.iter().map(|(.., v)| v[month]).collect();
+        let (_, shown) = deliver(&column, results.decimals());
+        for (row, value) in rows.iter_mut().zip(shown) {
+            row.values.push(value);
+        }
+    }
+    let largest = rows
+        .iter()
+        .flat_map(|r| &r.values)
+        .map(|v| v.abs())
+        .max()
+        .unwrap_or(Decimal::ZERO);
+    Trend {
+        months,
+        rows,
+        largest,
+    }
+}
+
+/// Months as columns; a bar under each figure on one scale for the whole table.
+fn trend_table(ui: &mut Ui, cx: &mut Cx, trend: &Trend, decimals: u8) {
+    let mut columns = vec![wide("Cost object", 180.0)];
+    columns.extend(trend.months.iter().map(|m| num(m.to_string(), 122.0)));
+    let rows = &trend.rows;
+    let p = palette(ui);
+    let mut traced = None;
+    Table::new("trend", columns)
+        .row_height(30.0)
+        .with_total()
+        .show(ui, rows.len(), |row, i| {
+            let Some(line) = rows.get(i) else {
+                row.text(bold("Arrived in the tier"));
+                for month in 0..trend.months.len() {
+                    let sum: Decimal = rows.iter().map(|r| r.values[month]).sum();
+                    row.money(Look::plain(decimals).strong(true), sum, sum);
+                }
+                return;
+            };
+            match &line.id {
+                Some(id) => {
+                    if row.link(&line.name, &format!("Trace {}", line.name)) {
+                        traced = Some(id.clone());
+                    }
+                }
+                None => {
+                    row.weak(&line.name);
+                }
+            }
+            for value in &line.values {
+                row.cell(|ui| {
+                    let rect = ui.max_rect();
+                    let width = rect.width() * ratio(*value, trend.largest);
+                    let y = rect.bottom() - 5.0;
+                    let bar = Rect::from_min_max(
+                        pos2(rect.right() - width, y),
+                        pos2(rect.right(), y + 3.0),
+                    );
+                    ui.painter().rect_filled(bar, 0.0, p.accent);
+                    let text = grouped(*value, decimals);
+                    ui.painter().text(
+                        pos2(rect.right(), rect.top() + 12.0),
+                        egui::Align2::RIGHT_CENTER,
+                        text,
+                        theme::body(),
+                        p.ink,
+                    );
+                });
+            }
+        });
+    if let Some(id) = traced {
+        cx.trace(TraceTarget::Object(id));
+    }
 }

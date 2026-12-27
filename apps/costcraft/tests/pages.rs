@@ -6,10 +6,11 @@ use common::{Window, window};
 use egui::Theme;
 use egui_kittest::kittest::Queryable as _;
 
-const PAGES: [&str; 12] = [
+const PAGES: [&str; 13] = [
     "Overview",
     "Flow",
     "Results",
+    "Reports",
     "Compare",
     "Unallocated",
     "Ledger",
@@ -35,6 +36,11 @@ fn visit(name: &str, size: [f32; 2], theme: Theme) {
             assert!(inside, "{page}: off the window: {node:?}");
         }
         window.shot(&format!("{name}-{:02}-{}", i + 1, page.to_lowercase()));
+        if *page == "Reports" {
+            window.click("Open report Business units by month");
+            window.shot(&format!("{name}-report"));
+            window.click("All reports");
+        }
     }
 }
 

@@ -9,12 +9,12 @@ use costcraft_core::*;
 use costcraft_io as io;
 use egui::{Key, KeyboardShortcut, Modifiers};
 
-use crate::files::{self, Ask, Dialogs, Leftover, Preferences, Recovery};
+use crate::files::{self, Ask, Dialogs, Format, Leftover, Preferences, Recovery};
 use crate::import::ImportWizard;
 use crate::jobs::{Background, Memo, spawn};
 use crate::pages::{self, Pages};
 use crate::results::{self, Failure, Results, RunCache, Stage, View};
-use crate::trace::TracePanel;
+use crate::trace::{Behind, TracePanel};
 
 const AUTOSAVE: Duration = Duration::from_secs(60);
 
@@ -23,6 +23,7 @@ pub enum Page {
     Overview,
     Flow,
     Results,
+    Reports,
     Compare,
     Unallocated,
     Ledger,
@@ -41,6 +42,7 @@ impl Page {
             Page::Overview,
             Page::Flow,
             Page::Results,
+            Page::Reports,
             Page::Compare,
             Page::Unallocated,
         ],
@@ -53,6 +55,7 @@ impl Page {
             Page::Overview => "Overview",
             Page::Flow => "Flow",
             Page::Results => "Results",
+            Page::Reports => "Reports",
             Page::Compare => "Compare",
             Page::Unallocated => "Unallocated",
             Page::Ledger => "Ledger",
@@ -85,6 +88,10 @@ pub enum Action {
     Go(Page),
     Look(View),
     Trace(TraceTarget),
+    /// The ledger lines behind a figure of a report.
+    Behind(Box<Behind>),
+    /// Opens a question on the Reports page, for these months.
+    Question(Box<Report>, View),
     CloseTrace,
     EditAssignment(Id),
     EditAllocation(Id),
@@ -501,6 +508,12 @@ impl App {
             }
             Action::Go(page) => self.go(page),
             Action::Trace(target) => self.trace.open(target),
+            Action::Behind(cell) => self.trace.open_cell(*cell),
+            Action::Question(report, view) => {
+                session.view = view;
+                self.pages.reports.question(session.doc.state(), *report);
+                self.go(Page::Reports);
+            }
             Action::CloseTrace => self.trace.close(),
             Action::EditAssignment(id) => {
                 self.pages.rules.edit_assignment(id);
@@ -797,6 +810,7 @@ impl App {
                     });
                 }
             }
+            Ask::Deliver(format, reports) => self.deliver(ctx, format, reports, path),
             Ask::ExportXlsx | Ask::ExportCsv => {
                 let Some(Ok(results)) = self.results.latest() else {
                     return self.problem("Not exported", "There are no figures to export yet.");
@@ -814,6 +828,46 @@ impl App {
                 });
             }
         }
+    }
+
+    fn deliver(
+        &mut self,
+        ctx: &egui::Context,
+        format: Format,
+        reports: Vec<Report>,
+        path: PathBuf,
+    ) {
+        let Some(session) = &self.session else { return };
+        let (cache, state) = (self.cache.clone(), session.doc.state().clone());
+        let (stage, view) = (session.stage(), session.view.clone());
+        self.job(ctx, move || {
+            let work = || {
+                let mut answers = vec![];
+                let mut lines = vec![path.display().to_string()];
+                for report in &reports {
+                    match cache.answer(stage, &state, &view, report) {
+                        Ok(answer) => answers.push(answer),
+                        Err(problem) => {
+                            lines.push(format!("Left out: {}, because {problem}", report.name));
+                        }
+                    }
+                }
+                if answers.is_empty() {
+                    lines[0] = "None of these reports can be read.".into();
+                    return Err(lines.join("\n"));
+                }
+                let sides = cache.sides(stage, &state, &view, None)?;
+                let runs = results::refs(&sides.runs);
+                match format {
+                    Format::Html => io::export_reports_html(&runs, &answers, &path),
+                    Format::Xlsx => io::export_reports_xlsx(&runs, &answers, &path),
+                    Format::Csv => io::export_report_csv(&answers[0], &path),
+                }
+                .map(|()| lines.join("\n"))
+                .map_err(|e| e.to_string())
+            };
+            Done::Exported(work())
+        });
     }
 
     /// Takes in what background work has finished.
@@ -922,7 +976,7 @@ impl App {
                                 "Saved",
                                 vec![
                                     "Edits you have not applied yet are not in the file: look for \
-                                     “edited” in Rules and Model."
+                                     “edited” in Rules, Model and Reports."
                                         .into(),
                                 ],
                             );
@@ -954,7 +1008,9 @@ impl App {
                     self.recovery.remove();
                 }
             }
-            Done::Exported(Ok(what)) => self.notice("Exported", vec![what]),
+            Done::Exported(Ok(what)) => {
+                self.notice("Exported", what.lines().map(str::to_string).collect())
+            }
             Done::Exported(Err(error)) => self.problem("Not exported", &error),
             Done::Template(Ok((dropped, values))) => {
                 self.prompt = Some(Prompt::Template(dropped, values));

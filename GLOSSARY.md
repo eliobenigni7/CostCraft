@@ -86,6 +86,16 @@ _Avoid_: Residual, leftover, unknown
 The path of a figure back to its ledger lines, through every rule and driver that shaped it.
 _Avoid_: Audit log, lineage
 
+### Reporting
+
+**Breakdown**:
+The cost of a tier divided by what the reader chooses, such as business unit and vendor. Like every tier it adds up to the ledger total, unless a filter says otherwise.
+_Avoid_: Pivot, cube, drill-down (the act of going one level deeper)
+
+**Report**:
+A breakdown kept in the file with its name, its chart and what to hold it against. It names no periods: whoever reads it chooses them.
+_Avoid_: Dashboard, view, query
+
 ### Comparing
 
 **Period**:

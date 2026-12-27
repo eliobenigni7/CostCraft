@@ -198,6 +198,27 @@ pub fn link(ui: &mut Ui, text: &str, name: &str) -> Response {
     }
 }
 
+/// Text that acts and only shows it under the pointer, for tables full of it.
+pub fn act(ui: &mut Ui, text: RichText, name: &str) -> Response {
+    let response = ui
+        .add(Button::new(text).frame(false).truncate())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    if response.hovered() {
+        let r = response.rect;
+        let line = Stroke::new(1.0, palette(ui).accent);
+        ui.painter().hline(r.x_range(), r.bottom() - 2.0, line);
+    }
+    focus_ring(ui, &response);
+    response
+}
+
+/// Fades what is out of date, but not for a wait too short to notice.
+pub fn fade(ui: &mut Ui, id: egui::Id, stale: bool) {
+    let part = ui.ctx().animate_bool_with_time(id, stale, 0.8);
+    ui.multiply_opacity(1.0 - 0.55 * part);
+}
+
 /// Switches between views of a page.
 pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, items: &[(T, &str)]) {
     let p = palette(ui);
@@ -250,6 +271,8 @@ pub fn choose<T: PartialEq + Clone>(
                 if ui.selectable_label(value == current, text).clicked() {
                     changed = value != current;
                     *current = value.clone();
+                    // Only the pointer closes it by itself.
+                    ui.close();
                 }
             }
         })
@@ -728,27 +751,19 @@ impl Row<'_> {
 
     /// A figure that opens its trace. `name` says what the figure is.
     pub fn figure(&mut self, look: Look, shown: Decimal, value: Decimal, name: &str) -> bool {
-        let p = self.palette();
         if shown.is_zero() && value.is_zero() {
             self.money(look, shown, value);
             return false;
         }
-        let text = look.text(shown, p);
-        self.cell(|ui| {
-            let response = ui
-                .add(Button::new(text).frame(false).truncate())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("Exactly {}. Click to trace it.", exact(value)));
-            response
-                .widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Trace {name}")));
-            if response.hovered() {
-                let r = response.rect;
-                ui.painter()
-                    .hline(r.x_range(), r.bottom() - 2.0, Stroke::new(1.0, p.accent));
-            }
-            focus_ring(ui, &response);
-            response.clicked()
-        })
+        let text = look.text(shown, self.palette());
+        self.act(text, &format!("Trace {name}"))
+            .on_hover_text(format!("Exactly {}. Click to trace it.", exact(value)))
+            .clicked()
+    }
+
+    /// Text that acts and only shows it under the pointer.
+    pub fn act(&mut self, text: RichText, name: &str) -> Response {
+        self.cell(|ui| act(ui, text, name))
     }
 
     /// A bar from the left of the cell, as long as `part` is of `whole`.
@@ -828,7 +843,7 @@ impl Look {
         }
     }
 
-    fn text(self, value: Decimal, p: theme::Palette) -> RichText {
+    pub fn text(self, value: Decimal, p: theme::Palette) -> RichText {
         // A dash for nothing keeps the eye on what is there.
         let (text, color) = if value.is_zero() {
             ("–".to_string(), p.weak)

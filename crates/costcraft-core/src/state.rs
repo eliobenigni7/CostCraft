@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Id, id_problem};
-use crate::{Command, Condition, Decimal, Error, Model, Period};
+use crate::{Command, Condition, Decimal, Error, Model, Period, Report};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
@@ -18,6 +18,7 @@ pub struct State {
     pub rates: BTreeMap<RateKey, Decimal>,
     pub closings: BTreeMap<(Id, Period), Closing>,
     pub scenarios: Vec<Scenario>,
+    pub reports: Vec<Report>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +222,7 @@ impl State {
             rates: BTreeMap::new(),
             closings: BTreeMap::new(),
             scenarios: vec![],
+            reports: vec![],
         }
     }
 
@@ -400,6 +402,20 @@ impl State {
                 say(format!(
                     "closed period {period} is in unknown version \"{version}\""
                 ));
+            }
+        }
+        // A report about something that was removed says so when it is read: it holds nothing back.
+        let mut seen = BTreeSet::new();
+        for report in &self.reports {
+            if let Some(problem) = id_problem(&report.id) {
+                say(format!("report id \"{}\" {problem}", report.id));
+            }
+            if !seen.insert(&report.id) {
+                say(format!("two reports have the id \"{}\"", report.id));
+            }
+            let problems = report.analysis.shape_problems().into_iter();
+            for problem in problems.chain(report.against_problem()) {
+                say(format!("report \"{}\": {problem}", report.name));
             }
         }
         let mut seen = BTreeSet::new();

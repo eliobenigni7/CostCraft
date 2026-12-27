@@ -7,19 +7,40 @@ use egui::{Align, Button, Label, Layout, RichText, Ui, vec2};
 
 use crate::app::{Action, Cx};
 use crate::jobs::Background;
-use crate::results::{Results, Stage, View};
+use crate::results::{Results, Sides, Stage, View, deliver_to, refs};
 use crate::theme::{self, palette};
 use crate::widgets::{
     Look, Table, exact, exact_money, grouped, headline, link, num, plural, section, weak, wide,
 };
 
-type Key = (Stage, View, TraceTarget);
+type Asked = (Stage, View, Target);
+
+/// What the panel explains.
+#[derive(Clone, PartialEq)]
+enum Target {
+    Figure(TraceTarget),
+    Cell(Box<Behind>),
+}
+
+/// One figure of a report, by the members of its row and column.
+#[derive(Clone, PartialEq)]
+pub struct Behind {
+    pub title: String,
+    pub filters: Vec<String>,
+    pub analysis: Analysis,
+    /// Set for the side that a report compares with.
+    pub against: Option<Against>,
+    pub at: Vec<(Axis, Key)>,
+    /// The figure as the report shows it, and how many rounded figures it adds up.
+    pub shown: Decimal,
+    pub parts: usize,
+}
 
 #[derive(Default)]
 pub struct TracePanel {
     /// The figures opened one from another; the last is shown.
-    path: Vec<TraceTarget>,
-    found: Background<Key, Result<Arc<Found>, String>>,
+    path: Vec<Target>,
+    found: Background<Asked, Result<Arc<Found>, String>>,
 }
 
 /// A trace in the words of the page.
@@ -27,8 +48,12 @@ struct Found {
     title: String,
     about: String,
     amount: Decimal,
+    /// The amount as delivered: the lines add up to it.
+    shown: Decimal,
     entries: Vec<Entry>,
     warned: Vec<String>,
+    /// What the lines were read from.
+    runs: Vec<Arc<Run>>,
     lines: Vec<Line>,
 }
 
@@ -60,6 +85,14 @@ struct Line {
 
 impl TracePanel {
     pub fn open(&mut self, target: TraceTarget) {
+        self.push(Target::Figure(target));
+    }
+
+    pub fn open_cell(&mut self, cell: Behind) {
+        self.push(Target::Cell(Box::new(cell)));
+    }
+
+    fn push(&mut self, target: Target) {
         if self.path.last() != Some(&target) {
             self.path.push(target);
         }
@@ -99,8 +132,19 @@ impl TracePanel {
         let key = (cx.stage, cx.view.clone(), target.clone());
         if cx.fresh {
             self.found.request(ui.ctx(), &key, || {
-                let results = results.clone();
-                move || find(&results, &target).map(Arc::new)
+                let (results, cache) = (results.clone(), cx.cache.clone());
+                let (stage, state) = (cx.stage, cx.doc.state().clone());
+                move || {
+                    match &target {
+                        Target::Figure(target) => find(&results, target),
+                        Target::Cell(cell) => {
+                            let view = &results.key.1;
+                            let sides = cache.sides(stage, &state, view, cell.against.as_ref())?;
+                            behind(&state, cell, sides)
+                        }
+                    }
+                    .map(Arc::new)
+                }
             });
         }
         if self.found.has_failed(&key) {
@@ -138,7 +182,7 @@ impl TracePanel {
         ui.label(
             RichText::new(format!(
                 "{} {}",
-                headline(found.amount, decimals),
+                headline(found.shown, decimals),
                 results.model.settings.currency
             ))
             .font(theme::display(24.0)),
@@ -230,11 +274,14 @@ impl TracePanel {
         .show(ui, found.lines.len(), |row, i| {
             let Some(line) = found.lines.get(i) else {
                 row.text(crate::widgets::bold("Total"));
-                let shown = found.amount.round(decimals);
-                row.money(Look::plain(decimals).strong(true), shown, found.amount);
+                row.money(
+                    Look::plain(decimals).strong(true),
+                    found.shown,
+                    found.amount,
+                );
                 return;
             };
-            let batch = &results.runs[line.run as usize].batches[line.at.batch as usize];
+            let batch = &found.runs[line.run as usize].batches[line.at.batch as usize];
             let at = line.at.line as usize;
             let words = line_words(&batch.batch.lines, at);
             let whole = batch.amount(at);
@@ -275,13 +322,56 @@ pub fn line_words(lines: &Lines, at: usize) -> String {
     }
 }
 
+/// The ledger lines behind a figure of a report.
+fn behind(state: &State, cell: &Behind, sides: Sides) -> Result<Found, String> {
+    let runs = match cell.against {
+        Some(_) => sides.against,
+        None => sides.runs,
+    };
+    let decimals = runs.last().map_or(2, |r| r.model.settings.decimals);
+    let lines = pivot_lines(&refs(&runs), &cell.analysis, &cell.at).map_err(|e| e.to_string())?;
+    let shares: Vec<Decimal> = lines.iter().map(|(_, l)| l.share).collect();
+    let amount: Decimal = shares.iter().copied().sum();
+    // The report rounds each figure to fit its column, by less than one unit. A larger distance
+    // means that the model or the months have changed since it was opened.
+    let most = cell.parts as f64 * 0.1f64.powi(decimals.into());
+    let fits = (cell.shown - amount).to_f64().abs() < most;
+    let shown = if fits {
+        cell.shown
+    } else {
+        amount.round(decimals)
+    };
+    let lines = lines
+        .into_iter()
+        .zip(deliver_to(shown, &shares, decimals))
+        .map(|((run, at), shown)| Line {
+            run: run as u32,
+            at,
+            shown,
+        })
+        .collect();
+    let keys: Vec<RunKey> = runs.iter().map(|r| r.key.clone()).collect();
+    let mut about = vec![series_name(state, &keys)];
+    about.extend(cell.filters.iter().cloned());
+    Ok(Found {
+        title: cell.title.clone(),
+        about: about.join(". "),
+        amount,
+        shown,
+        entries: vec![],
+        warned: vec![],
+        runs,
+        lines,
+    })
+}
+
 fn find(results: &Results, target: &TraceTarget) -> Result<Found, String> {
     let several = results.runs.len() > 1;
     let mut amount = Decimal::ZERO;
     let mut steps: Vec<(usize, Step)> = Vec::new();
     let mut lines = Vec::new();
     let mut warned = Vec::new();
-    let runs: Vec<&Run> = results.runs.iter().map(|r| &**r).collect();
+    let runs = refs(&results.runs);
     for (r, found) in trace_all(&runs, target).map_err(|e| e.to_string())? {
         let run = runs[r];
         amount += found.amount;
@@ -343,8 +433,10 @@ fn find(results: &Results, target: &TraceTarget) -> Result<Found, String> {
         title,
         about,
         amount,
+        shown: amount.round(results.decimals()),
         entries,
         warned,
+        runs: results.runs.clone(),
         lines: lines
             .into_iter()
             .zip(shown)
@@ -419,5 +511,42 @@ fn basis(model: &Model, rule: &AllocationRule, step: &TraceStep) -> String {
             crate::editors::dimension_name(model, dimension).to_lowercase()
         ),
         Method::Hold { .. } => "Held back".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::results::RunCache;
+
+    #[test]
+    fn the_lines_behind_every_figure_of_a_report_add_up_to_it() {
+        let doc = costcraft_io::sample_document(300);
+        let state = doc.state();
+        let view = View {
+            from: "2026-01".parse().unwrap(),
+            to: "2026-03".parse().unwrap(),
+            ..View::start(state)
+        };
+        let (cache, stage) = (RunCache::default(), Stage::default());
+        let mut seen = 0;
+        for report in standard_reports(state) {
+            let answer = cache.answer(stage, state, &view, &report).unwrap();
+            for row in (0..answer.pivot.rows.len()).map(Some).chain([None]) {
+                for column in (0..answer.pivot.columns.len()).map(Some).chain([None]) {
+                    let cell = crate::pages::reports::behind(&answer, row, column).unwrap();
+                    if cell.at.iter().any(|(_, k)| *k == Key::Others) {
+                        continue;
+                    }
+                    let sides = cache.sides(stage, state, &view, cell.against.as_ref());
+                    let found = behind(state, &cell, sides.unwrap()).unwrap();
+                    let sum: Decimal = found.lines.iter().map(|l| l.shown).sum();
+                    assert_eq!(found.shown, cell.shown, "{}: {}", report.id, cell.title);
+                    assert_eq!(sum, cell.shown, "{}: {}", report.id, cell.title);
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 100);
     }
 }

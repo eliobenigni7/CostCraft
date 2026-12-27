@@ -5,42 +5,44 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use costcraft_core::*;
-use rust_xlsxwriter::{Format, Workbook, XlsxError};
+use rust_xlsxwriter::{Format, FormatAlign, Workbook, XlsxError};
 
 use crate::Error;
 use crate::disk::{commit, commit_new, file_error, stage};
 
 /// The longest text a workbook cell can hold is 32,767 characters.
-const MAX_TEXT: usize = 32_000;
+pub(crate) const MAX_TEXT: usize = 32_000;
 /// The ledger total of periods closed with a model that lacks a tier of the newest one.
 const WITHOUT_TIER: &str = "Periods without this tier";
 
-enum Cell {
+pub(crate) enum Cell {
     Text(String),
     Amount(Decimal),
     Count(usize),
+    /// As a fraction of 1. Empty when it is a part of nothing.
+    Share(Option<f64>),
 }
 
-struct Line {
-    cells: Vec<Cell>,
+pub(crate) struct Line {
+    pub cells: Vec<Cell>,
     /// Totals and parents.
-    bold: bool,
+    pub bold: bool,
     /// Depth in the hierarchy, shown on the first cell.
-    depth: usize,
+    pub depth: usize,
 }
 
-struct Table {
-    name: String,
-    file: String,
-    columns: Vec<&'static str>,
-    lines: Vec<Line>,
+pub(crate) struct Table {
+    pub name: String,
+    pub file: String,
+    pub columns: Vec<String>,
+    pub lines: Vec<Line>,
 }
 
-fn text(value: impl Into<String>) -> Cell {
+pub(crate) fn text(value: impl Into<String>) -> Cell {
     Cell::Text(value.into())
 }
 
-fn line(cells: Vec<Cell>) -> Line {
+pub(crate) fn line(cells: Vec<Cell>) -> Line {
     Line {
         cells,
         bold: false,
@@ -48,7 +50,7 @@ fn line(cells: Vec<Cell>) -> Line {
     }
 }
 
-fn total(cells: Vec<Cell>) -> Line {
+pub(crate) fn total(cells: Vec<Cell>) -> Line {
     Line {
         bold: true,
         ..line(cells)
@@ -56,17 +58,17 @@ fn total(cells: Vec<Cell>) -> Line {
 }
 
 impl Table {
-    fn new(name: &str, columns: &[&'static str], lines: Vec<Line>) -> Self {
+    pub fn new(name: &str, columns: &[&str], lines: Vec<Line>) -> Self {
         Self {
             name: name.into(),
             file: format!("{}.csv", slug(name)),
-            columns: columns.to_vec(),
+            columns: columns.iter().map(|c| c.to_string()).collect(),
             lines,
         }
     }
 }
 
-fn slug(name: &str) -> String {
+pub(crate) fn slug(name: &str) -> String {
     let words = name.to_lowercase();
     let words: Vec<&str> = words
         .split(|c: char| !c.is_alphanumeric())
@@ -528,14 +530,14 @@ pub fn export_xlsx(runs: &[&Run], path: &Path) -> Result<(), Error> {
     commit(temp, path)
 }
 
-fn unwritten(path: &Path, e: XlsxError) -> Error {
+pub(crate) fn unwritten(path: &Path, e: XlsxError) -> Error {
     match e {
         XlsxError::IoError(e) => file_error(path)(e),
         e => Error::Format(format!("{} could not be written: {e}", path.display())),
     }
 }
 
-fn workbook(tables: &[Table], decimals: u8) -> Result<Workbook, XlsxError> {
+pub(crate) fn workbook(tables: &[Table], decimals: u8) -> Result<Workbook, XlsxError> {
     let mut pattern = "#,##0".to_string();
     if decimals > 0 {
         pattern += ".";
@@ -549,9 +551,19 @@ fn workbook(tables: &[Table], decimals: u8) -> Result<Workbook, XlsxError> {
         let sheet = book.add_worksheet();
         sheet.set_name(sheet_name(&table.name, &mut taken))?;
         sheet.set_freeze_panes(1, 0)?;
-        let mut widths: Vec<usize> = table.columns.iter().map(|c| c.len()).collect();
+        sheet.set_landscape().set_print_fit_to_pages(1, 0);
+        let mut widths: Vec<usize> = table.columns.iter().map(|c| c.chars().count()).collect();
         for (column, name) in (0u16..).zip(&table.columns) {
-            sheet.write_string_with_format(0, column, *name, &bold)?;
+            // Above figures, on their side.
+            let first = table
+                .lines
+                .first()
+                .and_then(|l| l.cells.get(usize::from(column)));
+            let head = match first {
+                None | Some(Cell::Text(_)) => bold.clone(),
+                _ => bold.clone().set_align(FormatAlign::Right),
+            };
+            sheet.write_string_with_format(0, column, name, &head)?;
         }
         for (row, line) in (1u32..).zip(&table.lines) {
             let base = if line.bold { &bold } else { &plain };
@@ -575,6 +587,12 @@ fn workbook(tables: &[Table], decimals: u8) -> Result<Workbook, XlsxError> {
                         let format = base.clone().set_num_format(&pattern);
                         sheet.write_number_with_format(row, column, number, &format)?;
                         value.len() + value.len() / 3
+                    }
+                    Cell::Share(None) => 0,
+                    Cell::Share(Some(share)) => {
+                        let format = base.clone().set_num_format("0.0%");
+                        sheet.write_number_with_format(row, column, *share, &format)?;
+                        7
                     }
                     Cell::Count(count) => {
                         sheet.write_number_with_format(row, column, *count as f64, base)?;
@@ -643,17 +661,18 @@ fn write_folder(
     Ok(())
 }
 
-fn write_csv(table: &Table, decimals: u8, out: impl Write) -> std::io::Result<()> {
+pub(crate) fn write_csv(table: &Table, decimals: u8, out: impl Write) -> std::io::Result<()> {
     // Quotes every text, those with a semicolon too.
     let mut csv = csv::WriterBuilder::new()
         .quote_style(csv::QuoteStyle::NonNumeric)
         .from_writer(out);
-    csv.write_record(&table.columns)?;
+    csv.write_record(table.columns.iter().map(|c| inert(c)))?;
     for line in &table.lines {
         csv.write_record(line.cells.iter().map(|cell| match cell {
             Cell::Text(value) => inert(value),
             Cell::Amount(amount) => amount.to_fixed(decimals),
             Cell::Count(count) => count.to_string(),
+            Cell::Share(share) => share.map_or(String::new(), |s| format!("{s:.6}")),
         }))?;
     }
     csv.flush()

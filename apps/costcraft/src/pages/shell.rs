@@ -83,18 +83,20 @@ fn page(app: &mut App, ui: &mut Ui, cx: &mut Cx, trouble: &Trouble) {
     }
     let needs_figures = matches!(
         page,
-        Page::Overview | Page::Flow | Page::Results | Page::Unallocated
+        Page::Overview | Page::Flow | Page::Results | Page::Reports | Page::Unallocated
     );
     if needs_figures && !figures_ready(ui, cx, trouble, page) {
         return;
     }
-    if needs_figures && !cx.fresh {
+    // Reports wait for figures of their own.
+    if needs_figures && !cx.fresh && page != Page::Reports {
         ui.multiply_opacity(0.45);
     }
     match page {
         Page::Overview => pages.overview.show(ui, cx),
         Page::Flow => pages.flow.show(ui, cx),
         Page::Results => pages.results.show(ui, cx),
+        Page::Reports => pages.reports.show(ui, cx),
         Page::Compare => pages.compare.show(ui, cx),
         Page::Unallocated => pages.unallocated.show(ui, cx),
         Page::Ledger => pages.ledger.show(ui, cx),
@@ -701,7 +703,7 @@ pub fn prompts(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                     weak(
                         ui,
                         "Some edits are typed but not applied. They are lost either way: cancel, \
-                         then apply them in Rules or Model to keep them.",
+                         then apply them in Rules or Model, or save the report, to keep them.",
                     );
                 }
                 ui.add_space(10.0);

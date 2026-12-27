@@ -69,7 +69,12 @@ impl<T: PartialEq + Clone> Drafts<T> {
     }
 
     pub fn dirty(&self) -> usize {
-        self.0.values().filter(|d| d.is_dirty()).count()
+        self.edited().count()
+    }
+
+    pub fn edited(&self) -> impl Iterator<Item = (&Id, &T)> {
+        let edited = self.0.iter().filter(|(_, d)| d.is_dirty());
+        edited.map(|(id, d)| (id, &d.now))
     }
 
     /// What was started and is not in the document yet.

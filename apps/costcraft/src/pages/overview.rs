@@ -1,28 +1,33 @@
 //! Does it add up, what stands out, and how it moves over time.
 
-use std::collections::BTreeMap;
-
 use costcraft_core::*;
 use egui::{Rect, RichText, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::app::{Action, Cx, Page};
-use crate::jobs::Memo;
-use crate::results::{Results, Stage, View, rest_shown};
+use crate::jobs::{Background, Memo};
+use crate::results::{Results, RunCache, Stage, View, months, refs, rest_shown};
+use crate::sheet::Sheet;
 use crate::theme::{self, palette};
 use crate::widgets::{
-    Look, Table, bold, col, exact, grouped, hatch, headline, link, num, page_title, percent,
-    plural, ratio, section, weak, wide,
+    Look, Table, act, bold, col, exact, fade, grouped, hatch, headline, link, num, page_title,
+    percent, plural, ratio, section, weak, wide,
 };
 
 #[derive(Default)]
 pub struct Overview {
-    tables: Memo<(Stage, View), Tables>,
+    tiers: Memo<(Stage, View), Vec<TierLine>>,
+    others: Background<(Stage, View), Vec<Other>>,
+    trend: Sheet,
+    movers: Sheet,
 }
 
-/// The figures of the page as delivered.
-struct Tables {
-    tiers: Vec<TierLine>,
-    trend: Trend,
+/// What the headline figures are held against.
+struct Other {
+    against: Against,
+    /// Such as `Budget 2026` or `2026-01 to 2026-03`.
+    name: String,
+    total: Decimal,
+    stopped: Decimal,
 }
 
 struct TierLine {
@@ -39,23 +44,9 @@ struct TierLine {
     exact: TierRow,
 }
 
-/// Cost of the largest objects of the last tier, month by month.
-pub struct Trend {
-    pub months: Vec<Period>,
-    pub rows: Vec<TrendRow>,
-    pub largest: Decimal,
-}
-
-pub struct TrendRow {
-    pub id: Option<Id>,
-    pub name: String,
-    pub values: Vec<Decimal>,
-}
-
 impl Overview {
     pub fn show(&mut self, ui: &mut Ui, cx: &mut Cx) {
         let results = cx.results.expect("checked by the shell").clone();
-        let tables = self.tables.get(results.key.clone(), || build(&results));
         let currency = cx.currency().to_string();
         page_title(
             ui,
@@ -65,27 +56,278 @@ impl Overview {
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                figures(ui, &results);
+                self.figures(ui, cx, &results);
+                self.charts(ui, cx);
                 section(ui, "Every tier accounts for the whole ledger");
-                reconciliation(ui, cx, tables, results.decimals());
+                let tiers = self.tiers.get(results.key.clone(), || tier_lines(&results));
+                reconciliation(ui, cx, tiers, results.decimals());
                 if !results.unallocated.is_empty() {
                     section(ui, "Largest unallocated cost");
                     largest_stops(ui, cx, &results);
-                }
-                if tables.trend.months.len() > 1 {
-                    let tier = results.model.tiers.last().map_or("", |t| &t.name);
-                    section(ui, &format!("{tier} by month"));
-                    trend_table(ui, cx, &tables.trend, results.decimals(), f32::INFINITY);
                 }
                 warnings(ui, cx, &results);
                 ui.add_space(16.0);
             });
     }
+
+    /// The figures to open a meeting with, and how each stands to the months before and the plan.
+    fn figures(&mut self, ui: &mut Ui, cx: &mut Cx, results: &Results) {
+        let key = (cx.stage, cx.view.clone());
+        self.others.request(ui.ctx(), &key, || {
+            let (cache, state) = (cx.cache.clone(), cx.doc.state().clone());
+            let (stage, view) = key.clone();
+            move || others(&cache, stage, &state, &view)
+        });
+        // Old figures beside new ones would make up a change.
+        let others = self
+            .others
+            .latest()
+            .filter(|_| self.others.is_current(&results.key));
+        let others = others.map_or(&[][..], Vec::as_slice);
+        let p = palette(ui);
+        let decimals = results.decimals();
+        let total = results.total.round(decimals);
+        let reached = results.total - results.stopped;
+        let lines: usize = results
+            .runs
+            .iter()
+            .flat_map(|r| &r.batches)
+            .map(|b| b.cells.len())
+            .sum();
+        let last = results.model.tiers.last().cloned();
+        let last = last.expect("a run has tiers");
+        let first = &results.model.tiers[0].id;
+        let of_object = || vec![Axis::Object];
+        let of_ledger = match *first == last.id {
+            true => of_object(),
+            false => vec![Axis::Through(first.clone())],
+        };
+        let stopped_of = |o: &Other| rest_shown(o.total, &[o.total - o.stopped], decimals);
+        let headlines = [
+            Headline {
+                name: "Ledger total".into(),
+                note: plural(lines, "ledger line", "ledger lines"),
+                shown: total,
+                exact: results.total,
+                before: &|o| o.total.round(decimals),
+                rows: of_ledger,
+                include: Include::Everything,
+            },
+            Headline {
+                name: format!("Reached {}", last.name),
+                note: format!("{} of the ledger", percent(reached, results.total)),
+                shown: total - results.stopped_shown,
+                exact: reached,
+                before: &|o| o.total.round(decimals) - stopped_of(o),
+                rows: of_object(),
+                include: Include::Allocated,
+            },
+            Headline {
+                name: "Unallocated".into(),
+                note: format!("{} of the ledger", percent(results.stopped, results.total)),
+                shown: results.stopped_shown,
+                exact: results.stopped,
+                before: &stopped_of,
+                rows: vec![Axis::Reason],
+                include: Include::Unallocated,
+            },
+        ];
+        let mut ask = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 44.0;
+            for h in headlines {
+                let stopped = h.include == Include::Unallocated && !h.exact.is_zero();
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.spacing_mut().interact_size.y = 18.0;
+                    ui.label(RichText::new(&h.name).color(p.weak));
+                    ui.label(
+                        RichText::new(headline(h.shown, decimals))
+                            .font(theme::display(25.0))
+                            .color(if stopped { p.stopped } else { p.ink }),
+                    )
+                    .on_hover_text(format!("Exactly {}", exact(h.exact)));
+                    ui.label(RichText::new(&h.note).font(theme::small()).color(p.weak));
+                    for other in others {
+                        let words = change_words(h.shown, (h.before)(other), other, decimals);
+                        let name = format!("{}: {words}", h.name);
+                        let text = RichText::new(&words).color(p.accent);
+                        if act(ui, text, &name)
+                            .on_hover_text("Click to see where the change comes from")
+                            .clicked()
+                        {
+                            ask = Some(change_report(
+                                &last.id,
+                                h.rows.clone(),
+                                h.include,
+                                other.against.clone(),
+                            ));
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(report) = ask {
+            cx.act(Action::Question(Box::new(report), cx.view.clone()));
+        }
+    }
+
+    /// How the last tier moved, and what moved most.
+    fn charts(&mut self, ui: &mut Ui, cx: &mut Cx) {
+        let state = cx.doc.state();
+        let standard = standard_reports(state);
+        let find = |id: &str| standard.iter().find(|r| r.id == id).cloned();
+        let mut pictures = vec![];
+        let first = cx.view.to.plus(-11).unwrap_or(cx.view.to);
+        let mut year = View {
+            from: first.min(cx.view.from),
+            ..cx.view.clone()
+        };
+        let known = months(state, &year);
+        year.from = known.iter().copied().find(|m| *m >= first).unwrap_or(first);
+        if let Some(report) = find("cost-by-month").filter(|_| year.from < year.to) {
+            let title = format!("{}, {}", report.name, year.period_label());
+            pictures.push((&mut self.trend, title, report, year));
+        }
+        let against = self
+            .others
+            .latest()
+            .filter(|_| self.others.is_current(&(cx.stage, cx.view.clone())))
+            .and_then(|o| o.first());
+        if let Some(mut report) = find("what-changed")
+            && let Some(other) = against
+        {
+            let since = match other.against {
+                Against::Version(_) => "against",
+                _ => "since",
+            };
+            let title = format!("What changed most {since} {}", other.name);
+            report.against = Some(other.against.clone());
+            pictures.push((&mut self.movers, title, report, cx.view.clone()));
+        }
+        if pictures.is_empty() {
+            return;
+        }
+        let across = if ui.available_width() >= 860.0 { 2 } else { 1 };
+        let mut ask = None;
+        for line in pictures.chunks_mut(across) {
+            ui.columns(across, |columns| {
+                for (ui, (sheet, title, report, view)) in columns.iter_mut().zip(line) {
+                    section(ui, title);
+                    // Fewer than in the report: here it has to be read at a glance.
+                    let mut short = report.clone();
+                    short.name = title.clone();
+                    short.analysis.top = Some(5);
+                    let fresh = sheet.ask(ui, cx, view, &short);
+                    if let Some(problem) = sheet.trouble() {
+                        ui.colored_label(palette(ui).error, problem);
+                        continue;
+                    }
+                    if sheet.answer(&short).is_none() {
+                        ui.spinner();
+                        ui.add_space(220.0);
+                        continue;
+                    }
+                    ui.scope(|ui| {
+                        fade(ui, ui.scope_id().with("fade"), !fresh);
+                        ui.set_max_width(ui.available_width() - 12.0);
+                        let drawn = sheet.chart(ui, &short, Sense::CLICK);
+                        let mut open = drawn.is_some_and(|(response, _)| response.clicked());
+                        let name = format!("Open report {}", report.name);
+                        open |= link(ui, "Open as a report", &name).clicked();
+                        if open {
+                            ask = Some((report.clone(), view.clone()));
+                        }
+                    });
+                }
+            });
+        }
+        if let Some((report, view)) = ask {
+            cx.act(Action::Question(Box::new(report), view));
+        }
+    }
 }
 
-fn build(results: &Results) -> Tables {
+struct Headline<'a> {
+    name: String,
+    note: String,
+    shown: Decimal,
+    exact: Decimal,
+    /// The same figure on the other side, as shown.
+    before: &'a dyn Fn(&Other) -> Decimal,
+    /// What explains a change of it.
+    rows: Vec<Axis>,
+    include: Include,
+}
+
+/// The months before and the plan, each only when it has lines in all of its months: against
+/// fewer months everything would look like growth.
+fn others(cache: &RunCache, stage: Stage, state: &State, view: &View) -> Vec<Other> {
+    let plan = state
+        .versions
+        .iter()
+        .skip(1)
+        .filter(|v| v.id != view.version)
+        .map(|v| Against::Version(v.id.clone()));
+    let read = |against: Against| {
+        let sides = cache.sides(stage, state, view, Some(&against)).ok()?;
+        let runs = refs(&sides.against);
+        if runs.is_empty() || runs.iter().any(|r| r.batches.is_empty()) {
+            return None;
+        }
+        let keys: Vec<RunKey> = runs.iter().map(|r| r.key.clone()).collect();
+        let name = series_name(state, &keys);
+        let (version, months) = name.rsplit_once(", ")?;
+        Some(Other {
+            name: match against {
+                Against::Version(_) => version.into(),
+                _ => months.into(),
+            },
+            against,
+            total: ledger_total(&runs),
+            stopped: unallocated_table(&runs).iter().map(|u| u.amount).sum(),
+        })
+    };
+    let before = read(Against::PreviousPeriods);
+    before
+        .into_iter()
+        .chain(plan.into_iter().find_map(read))
+        .collect()
+}
+
+/// Such as `up 35,000.00 (1.5%) from 2026-02`: the direction is in words.
+fn change_words(now: Decimal, before: Decimal, other: &Other, decimals: u8) -> String {
+    let change = now - before;
+    let plan = matches!(other.against, Against::Version(_));
+    if change.is_zero() {
+        return format!("the same as {}", other.name);
+    }
+    let part = match percent(change.abs(), before.abs()).as_str() {
+        "–" => String::new(),
+        part => format!(" ({part})"),
+    };
+    let amount = grouped(change.abs(), decimals);
+    match (plan, change.is_negative()) {
+        (false, false) => format!("up {amount}{part} from {}", other.name),
+        (false, true) => format!("down {amount}{part} from {}", other.name),
+        (true, false) => format!("{amount}{part} above {}", other.name),
+        (true, true) => format!("{amount}{part} below {}", other.name),
+    }
+}
+
+fn change_report(tier: &str, rows: Vec<Axis>, include: Include, against: Against) -> Report {
+    let mut analysis = Analysis::new(tier, rows);
+    analysis.include = include;
+    analysis.sort = SortBy::Change;
+    Report {
+        against: Some(against),
+        ..super::reports::asking(analysis)
+    }
+}
+
+fn tier_lines(results: &Results) -> Vec<TierLine> {
     let decimals = results.decimals();
-    let tiers = results
+    results
         .reconciliation
         .iter()
         .map(|row| {
@@ -104,135 +346,7 @@ fn build(results: &Results) -> Tables {
                 exact: row.clone(),
             }
         })
-        .collect();
-    let last = results.model.tiers.last().map_or("", |t| &t.id);
-    Tables {
-        tiers,
-        trend: trend(results, last, 10),
-    }
-}
-
-/// `most` objects by size over all months, then the rest together, then what never arrived.
-pub fn trend(results: &Results, tier: &str, most: usize) -> Trend {
-    let months: Vec<Period> = results.runs.iter().map(|r| r.key.period).collect();
-    let costs: Vec<_> = results
-        .runs
-        .iter()
-        .map(|r| tier_costs(&[r], tier))
-        .collect();
-    let mut sums: BTreeMap<&Id, Decimal> = BTreeMap::new();
-    for (id, cost) in costs.iter().flatten() {
-        *sums.entry(id).or_default() += cost.net();
-    }
-    let mut ids: Vec<(&Id, Decimal)> = sums.into_iter().collect();
-    ids.sort_by_key(|(id, net)| (std::cmp::Reverse(net.abs()), *id));
-    // A line for "1 other" would be longer than the object itself.
-    let keep = if ids.len() == most + 1 {
-        most + 1
-    } else {
-        most
-    };
-    let rest = ids.split_off(ids.len().min(keep));
-    let net = |month: usize, id: &Id| costs[month].get(id).map_or(Decimal::ZERO, ObjectCost::net);
-    let mut exact: Vec<(Option<Id>, String, Vec<Decimal>)> = ids
-        .iter()
-        .map(|(id, _)| {
-            let values = (0..months.len()).map(|m| net(m, id)).collect();
-            (
-                Some((*id).clone()),
-                results.object_name(id).to_string(),
-                values,
-            )
-        })
-        .collect();
-    if !rest.is_empty() {
-        let values = (0..months.len())
-            .map(|m| rest.iter().map(|(id, _)| net(m, id)).sum())
-            .collect();
-        exact.push((None, format!("{} others", rest.len()), values));
-    }
-    let mut rows: Vec<TrendRow> = exact
-        .iter()
-        .map(|(id, name, _)| TrendRow {
-            id: id.clone(),
-            name: name.clone(),
-            values: vec![],
-        })
-        .collect();
-    for month in 0..months.len() {
-        let column: Vec<Decimal> = exact.iter().map(|(.., v)| v[month]).collect();
-        let (_, shown) = deliver(&column, results.decimals());
-        for (row, value) in rows.iter_mut().zip(shown) {
-            row.values.push(value);
-        }
-    }
-    let largest = rows
-        .iter()
-        .flat_map(|r| &r.values)
-        .map(|v| v.abs())
-        .max()
-        .unwrap_or(Decimal::ZERO);
-    Trend {
-        months,
-        rows,
-        largest,
-    }
-}
-
-/// Months as columns; a bar under each figure on one scale for the whole table.
-pub fn trend_table(ui: &mut Ui, cx: &mut Cx, trend: &Trend, decimals: u8, height: f32) {
-    let mut columns = vec![wide("Cost object", 180.0)];
-    columns.extend(trend.months.iter().map(|m| num(m.to_string(), 122.0)));
-    let rows = &trend.rows;
-    let p = palette(ui);
-    let mut traced = None;
-    Table::new("trend", columns)
-        .row_height(30.0)
-        .max_height(height)
-        .with_total()
-        .show(ui, rows.len(), |row, i| {
-            let Some(line) = rows.get(i) else {
-                row.text(bold("Arrived in the tier"));
-                for month in 0..trend.months.len() {
-                    let sum: Decimal = rows.iter().map(|r| r.values[month]).sum();
-                    row.money(Look::plain(decimals).strong(true), sum, sum);
-                }
-                return;
-            };
-            match &line.id {
-                Some(id) => {
-                    if row.link(&line.name, &format!("Trace {}", line.name)) {
-                        traced = Some(id.clone());
-                    }
-                }
-                None => {
-                    row.weak(&line.name);
-                }
-            }
-            for value in &line.values {
-                row.cell(|ui| {
-                    let rect = ui.max_rect();
-                    let width = rect.width() * ratio(*value, trend.largest);
-                    let y = rect.bottom() - 5.0;
-                    let bar = Rect::from_min_max(
-                        pos2(rect.right() - width, y),
-                        pos2(rect.right(), y + 3.0),
-                    );
-                    ui.painter().rect_filled(bar, 0.0, p.accent);
-                    let text = grouped(*value, decimals);
-                    ui.painter().text(
-                        pos2(rect.right(), rect.top() + 12.0),
-                        egui::Align2::RIGHT_CENTER,
-                        text,
-                        theme::body(),
-                        p.ink,
-                    );
-                });
-            }
-        });
-    if let Some(id) = traced {
-        cx.trace(TraceTarget::Object(id));
-    }
+        .collect()
 }
 
 /// Words about closed periods whose model did not have what is now the last tier.
@@ -247,81 +361,10 @@ pub fn without_last_tier(results: &Results) -> String {
     }
 }
 
-/// A line of figures that answers the first questions.
-fn figures(ui: &mut Ui, results: &Results) {
-    let p = palette(ui);
-    let decimals = results.decimals();
-    let ledger = &results.reconciliation[0];
-    let credits = ledger.credits.round(decimals);
-    let charges = rest_shown(results.total, &[ledger.credits], decimals);
-    let total = credits + charges;
-    let reached = results.total - results.stopped;
-    let lines: usize = results
-        .runs
-        .iter()
-        .flat_map(|r| &r.batches)
-        .map(|b| b.cells.len())
-        .sum();
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 36.0;
-        let figure = |ui: &mut Ui, name: &str, (shown, value), note: String, stopped: bool| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(name).color(p.weak));
-                ui.label(
-                    RichText::new(headline(shown, decimals))
-                        .font(theme::display(23.0))
-                        .color(if stopped { p.stopped } else { p.ink }),
-                )
-                .on_hover_text(format!("Exactly {}", exact(value)));
-                ui.label(RichText::new(note).font(theme::small()).color(p.weak));
-            });
-        };
-        figure(
-            ui,
-            "Ledger total",
-            (total, results.total),
-            plural(lines, "ledger line", "ledger lines"),
-            false,
-        );
-        figure(
-            ui,
-            "Reached the last tier",
-            (total - results.stopped_shown, reached),
-            format!("{} of the ledger", percent(reached, results.total)),
-            false,
-        );
-        figure(
-            ui,
-            "Unallocated",
-            (results.stopped_shown, results.stopped),
-            format!("{} of the ledger", percent(results.stopped, results.total)),
-            !results.stopped.is_zero(),
-        );
-        figure(
-            ui,
-            "Charges",
-            (charges, ledger.charges),
-            "before credits".into(),
-            false,
-        );
-        figure(
-            ui,
-            "Credits",
-            (credits, ledger.credits),
-            format!(
-                "{} of charges",
-                percent(ledger.credits.abs(), ledger.charges)
-            ),
-            false,
-        );
-    });
-}
-
-fn reconciliation(ui: &mut Ui, cx: &mut Cx, tables: &Tables, decimals: u8) {
+fn reconciliation(ui: &mut Ui, cx: &mut Cx, tiers: &[TierLine], decimals: u8) {
     legend(ui);
     let mut go = None;
-    let without = tables.tiers.iter().any(|t| !t.exact.without_tier.is_zero());
+    let without = tiers.iter().any(|t| !t.exact.without_tier.is_zero());
     let mut columns = vec![
         col("Tier", 130.0),
         wide("", 160.0),
@@ -335,11 +378,10 @@ fn reconciliation(ui: &mut Ui, cx: &mut Cx, tables: &Tables, decimals: u8) {
     if without {
         columns.insert(5, num("Periods without this tier", 150.0));
     }
-    Table::new("reconciliation", columns).row_height(30.0).show(
-        ui,
-        tables.tiers.len(),
-        |row, i| {
-            let line = &tables.tiers[i];
+    Table::new("reconciliation", columns)
+        .row_height(30.0)
+        .show(ui, tiers.len(), |row, i| {
+            let line = &tiers[i];
             match &line.id {
                 Some(id) => {
                     if row.link(&line.name, &format!("Open tier {}", line.name)) {
@@ -364,8 +406,7 @@ fn reconciliation(ui: &mut Ui, cx: &mut Cx, tables: &Tables, decimals: u8) {
             row.money(plain.strong(true), line.total, total);
             row.money(plain, line.charges, line.exact.charges);
             row.money(plain, line.credits, line.exact.credits);
-        },
-    );
+        });
     if let Some(action) = go {
         cx.act(action);
     }

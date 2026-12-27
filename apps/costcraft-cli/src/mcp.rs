@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::ops::{self, Fail, Res, RunArgs, WithArgs, refs, run_all};
+use crate::ops::{self, BreakdownArgs, Fail, Res, RunArgs, WithArgs, refs, run_all};
 use crate::output::safe;
 
 /// Newest first. 2025-03-26 is missing because it obliges servers to accept batches.
@@ -375,6 +375,20 @@ impl Server {
                 let b = run_all(document.state(), &on.more.over(&on.run)?)?;
                 cut(&ops::compare_report(&refs(&a), &refs(&b)), "rows", on.limit)
             }
+            "breakdown" => {
+                let (on, document, runs) = self.calculate::<BreakdownArgs>(arguments)?;
+                let report = on.more.report(&document.state().model)?;
+                self.answer_report(&document, &runs, &report, on.limit)
+            }
+            "read_report" => {
+                #[derive(Deserialize)]
+                struct Saved {
+                    report: Id,
+                }
+                let (on, document, runs) = self.calculate::<Saved>(arguments)?;
+                let report = ops::saved(document.state(), &on.more.report)?;
+                self.answer_report(&document, &runs, report, on.limit)
+            }
             "ledger_values" => {
                 #[derive(Deserialize)]
                 struct Values {
@@ -405,6 +419,21 @@ impl Server {
             "propose_changes" => self.propose_changes(arguments),
             _ => unreachable!("every listed tool is handled"),
         }
+    }
+
+    fn answer_report(
+        &self,
+        document: &Document,
+        runs: &[Run],
+        report: &Report,
+        limit: Limit,
+    ) -> Res<Value> {
+        // Filters count too: an answer that is not empty would confirm a guessed value.
+        if !self.share && report.analysis.axes().any(Axis::reads_lines) {
+            return Err(WITHHELD.into());
+        }
+        let answer = ops::answer(document.state(), runs, report)?;
+        cut(&ops::figures(&answer), "rows", limit)
     }
 
     fn open(&self, path: &str) -> Res<Document> {
@@ -453,6 +482,19 @@ impl Server {
                         "categories": t.categories.len() })
             })
             .collect();
+        let mut reports = ops::reports(document.state());
+        if !self.share {
+            for filter in reports
+                .iter_mut()
+                .flat_map(|r| &mut r.report.analysis.filters)
+            {
+                if filter.axis.reads_lines() && !filter.keys.is_empty() {
+                    filter.keys.clear();
+                    report["withheld"] = WITHHELD.into();
+                }
+            }
+        }
+        report["reports"] = serde_json::to_value(reports)?;
         let objects: Vec<&CostObject> = model
             .objects
             .values()
@@ -657,8 +699,8 @@ fn tools() -> Vec<Value> {
             "describe_model",
             "Describe the model",
             "Settings, tiers, dimensions, metrics, rules, cost objects, versions with their \
-             periods, and scenarios of a document. Start here. Rules are in the form that \
-             commands take.",
+             periods, scenarios and saved reports of a document. Start here. Rules and reports \
+             are in the form that commands take.",
             json!({
                 "type": "object",
                 "properties": {
@@ -739,6 +781,55 @@ fn tools() -> Vec<Value> {
             ),
         ),
         tool(
+            "breakdown",
+            "Break cost down",
+            "The cost of a tier by whatever `rows` and `columns` name, exact to the ledger, with \
+             filters and a comparison. Each is one of: object, group, period, quarter, year, \
+             reason, dimension:ID (of the ledger lines), through:TIER (an earlier tier the cost \
+             came through), category:TAXONOMY, top-category:TAXONOMY, attribute:ID (of the cost \
+             objects). Figures are rounded so that every column adds up; shares are fractions \
+             of 1. dimension: is withheld unless the user allowed ledger lines. The `report` in \
+             the answer is what put_report takes to keep the question.",
+            run(
+                json!({
+                    "tier": text("Tier id"),
+                    "rows": {
+                        "type": "array", "items": { "type": "string" },
+                        "minItems": 1, "maxItems": MAX_ROW_AXES, "default": ["object"],
+                        "description": "Levels of rows, outermost first",
+                    },
+                    "columns": text("What the columns are, such as period"),
+                    "where": texts("Keep only these, such as \"through:towers=TW-DESK\". Objects \
+                                    and categories go by id"),
+                    "except": texts("Leave these out, written like `where`"),
+                    "include": {
+                        "enum": ["everything", "allocated", "unallocated"],
+                        "default": "everything",
+                    },
+                    "top": {
+                        "type": "integer", "minimum": 1,
+                        "description": "Most members to tell apart at each level; the rest are \
+                                        added together",
+                    },
+                    "sort": { "enum": ["value", "change", "name"], "default": "value" },
+                    "against": text("Compare with version:ID, previous_periods or previous_year"),
+                    "show": {
+                        "enum": ["amounts", "share_of_row", "share_of_column"],
+                        "default": "amounts",
+                    },
+                }),
+                &["tier"],
+            ),
+        ),
+        tool(
+            "read_report",
+            "Read a saved report",
+            "The figures of a report the user saved, for the periods asked. describe_model lists \
+             the reports. Withheld when it reads values of ledger lines and the user did not \
+             allow them.",
+            run(json!({ "report": text("Report id") }), &["report"]),
+        ),
+        tool(
             "ledger_values",
             "Values behind stopped cost",
             "The distinct values of a dimension among the ledger lines that stopped for a \
@@ -785,8 +876,9 @@ fn tools() -> Vec<Value> {
 const COMMANDS: &str = "Commands, applied in order as one change. `put_` adds an item or \
     replaces the one with the same id, whole; `position` places a rule among the others, counting \
     from 0. The first assignment rule that matches a line decides. put_tier, put_dimension, \
-    put_metric, put_object, put_assignment_rule, put_allocation_rule and put_scenario take the \
-    item under `tier`, `dimension`, `metric`, `object`, `rule` or `scenario`; the matching \
+    put_metric, put_object, put_assignment_rule, put_allocation_rule, put_scenario and put_report \
+    take the item under `tier`, `dimension`, `metric`, `object`, `rule`, `scenario` or `report`; \
+    `position` also orders reports; the matching \
     remove_ commands take `id`. Tests: in, not_in, contains, starts_with, \"empty\", \
     \"not_empty\". Placement `to`: {\"object\": id}, {\"follow\": dimension} or \"exclude\". \
     Selections: \"all\", {\"list\": [ids]}, {\"where\": [clauses]}, {\"under\": parent id}. \
@@ -810,6 +902,9 @@ fn command_examples() -> Value {
               "method": { "shares": [{ "object": "HOSTING", "value": "60" }] } } },
         { "command": "set_metric_values", "metric": "users", "version": "actuals",
           "period": "2026-03", "values": [{ "object": "APP-CRM", "value": "300" }] },
+        { "command": "put_report", "report":
+            { "id": "units-by-month", "name": "Business units by month", "analysis":
+                { "tier": "business-units", "rows": ["object"], "columns": "period" } } },
         { "command": "remove_allocation_rule", "id": "old-rule" },
     ])
 }

@@ -15,8 +15,13 @@ The synthetic sample (60 cost objects, 26 allocation rules, four tiers) with 6 m
 | Trace a business unit to its lines, one month | 1.3 s | 1.2 GB |
 | Trace a business unit to its lines, whole year | 2.1 s | 1.2 GB |
 | Deliver one month as a workbook | 1.3 s | 1.2 GB |
+| Break the year down by business unit and month | 1.9 s | 1.2 GB |
+| Break the year down by business unit, vendor and month | 1.7 s | 1.2 GB |
+| Break the year down by the cost item, tower and application it came through | 1.6 s | 1.2 GB |
+| Break one month down by line description, 500,000 different ones | 4.4 s | 1.3 GB |
+| Break the year down by line description, 6 million different ones | 17 s | 2.2 GB |
 
-The file is 71 MB. A save reads the parts it copies to check them, so its time grows with the file.
+The file is 71 MB. A save reads the parts it copies to check them, so its time grows with the file. A breakdown costs a few tenths of a second on top of the calculation ([ADR 0012](adr/0012-a-breakdown-is-exact.md)), unless it tells apart nearly every line.
 
 ## What drives the engine
 

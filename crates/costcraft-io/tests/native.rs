@@ -211,14 +211,14 @@ fn a_changed_or_missing_part_is_named() {
             let text = String::from_utf8(c).unwrap();
             Some(match n {
                 "manifest.json" => text
-                    .replace("\"format_version\": 1", "\"format_version\": 2, \"x\": 1")
+                    .replace("\"format_version\": 2", "\"format_version\": 3, \"x\": 1")
                     .into_bytes(),
                 _ => text.into_bytes(),
             })
         },
         "",
     );
-    assert!(message(&path, &newer).contains("format version 2"));
+    assert!(message(&path, &newer).contains("format version 3"));
 }
 
 #[test]

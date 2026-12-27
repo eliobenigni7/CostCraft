@@ -131,6 +131,64 @@ fn reasons(amounts: &BTreeMap<Reason, Decimal>, decimals: u8) -> String {
     table(&[("Unallocated cost", L), ("Amount", R)], &rows)
 }
 
+pub fn answer(a: &Answer) -> String {
+    let mut out = format!("{}, amounts in {}\n", one_line(&a.about), a.currency);
+    for line in a.filters.iter().chain(&a.notes) {
+        out += &format!("{}\n", one_line(line));
+    }
+    let columns = a.columns();
+    let levels = a.levels.join(" / ");
+    let mut head = vec![(levels.as_str(), L)];
+    head.extend(columns.iter().map(|c| (c.as_str(), R)));
+    let row = |name: String, cells: &[Decimal]| {
+        let figure = |f| match f {
+            Figure::Amount(amount) => amount.to_fixed(a.decimals),
+            Figure::Change(amount) if amount > Decimal::ZERO => {
+                format!("+{}", amount.to_fixed(a.decimals))
+            }
+            Figure::Change(amount) => amount.to_fixed(a.decimals),
+            Figure::Share(share) => share.map_or("-".into(), |s| format!("{:.1}%", s * 100.0)),
+            Figure::Growth(share) => share.map_or("-".into(), |s| format!("{:+.1}%", s * 100.0)),
+        };
+        std::iter::once(name)
+            .chain(a.figures(cells).into_iter().map(figure))
+            .collect::<Vec<String>>()
+    };
+    let mut rows: Vec<Vec<String>> = a
+        .pivot
+        .rows
+        .iter()
+        .map(|r| {
+            row(
+                format!("{}{}", "  ".repeat(r.depth), r.member.name),
+                &r.cells,
+            )
+        })
+        .collect();
+    rows.push(row("Total".into(), &a.pivot.totals));
+    out + "\n" + &table(&head, &rows)
+}
+
+pub fn reports(saved: &[SavedReport]) -> String {
+    if saved.is_empty() {
+        return "No reports are saved. Add the usual ones with: report standard FILE\n".into();
+    }
+    let rows: Vec<Vec<String>> = saved
+        .iter()
+        .map(|s| {
+            vec![
+                s.report.id.clone(),
+                s.report.name.clone(),
+                match s.problems.as_slice() {
+                    [] => "ready".into(),
+                    problems => problems.join("; "),
+                },
+            ]
+        })
+        .collect();
+    table(&[("Report", L), ("Name", L), ("State", L)], &rows)
+}
+
 pub fn info(i: &Info) -> String {
     let s = &i.settings;
     let mut out = format!(

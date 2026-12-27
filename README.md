@@ -11,8 +11,10 @@ An offline, native Rust desktop workbench for technology cost management: import
 - **Show what did not arrive.** A rule never guesses. Cost it cannot divide stays unallocated, with the place and the reason.
 - **Trace** any figure back through each rule and driver to its ledger lines.
 - **Compare** actuals with a budget, a month with another, or a version with a what-if scenario.
+- **Break cost down** by anything the model or the ledger knows: each business unit by vendor, by month, by the application it pays for, against the budget or the months before. Click a figure to go one level deeper, down to its ledger lines.
+- **Keep reports** in the file. They follow the periods you select, so next month needs no edit.
 - **Close** a period, which then keeps the model it was closed with.
-- **Deliver** the tables as an Excel workbook or CSV files.
+- **Deliver** reports as one page to mail or print, or as an Excel workbook with charts, and every table as Excel or CSV.
 - **Let an agent help** over MCP. It can read, calculate and propose; only you can approve.
 
 Everything stays on your computer. CostCraft makes no network requests.
@@ -34,10 +36,12 @@ costcraft-cli run demo.costcraft --period 2026-03
 costcraft-cli unallocated demo.costcraft --period 2026-03
 costcraft-cli trace demo.costcraft BU-CONSUMER --period 2026-03
 costcraft-cli compare demo.costcraft --period 2026-03 --with-version budget
+costcraft-cli breakdown demo.costcraft business-units --period 2026-01 --to 2026-03 --rows object,dimension:vendor --top 5
+costcraft-cli report deliver demo.costcraft --period 2026-01 --to 2026-03 --html quarter.html
 costcraft-cli export demo.costcraft --period 2026-03 --xlsx march.xlsx
 ```
 
-`--json` gives exact figures instead of rounded text. `costcraft-cli help` lists the rest.
+`--json` gives exact figures instead of rounded text; breakdowns and reports are rounded in both. `costcraft-cli help` lists the rest.
 
 ### With an agent
 
@@ -53,8 +57,8 @@ Ledger lines and their values are withheld unless you add `--share-ledger-lines`
 
 | Part | Holds |
 | --- | --- |
-| `crates/costcraft-core` | Model, commands, calculation, trace. No files, no interface, no floating-point money |
-| `crates/costcraft-io` | The `.costcraft` file, imports, exports, proposals, templates |
+| `crates/costcraft-core` | Model, commands, calculation, breakdowns, trace. No files, no interface, no floating-point money |
+| `crates/costcraft-io` | The `.costcraft` file, imports, exports, charts, proposals, templates |
 | `apps/costcraft` | The desktop app, in egui |
 | `apps/costcraft-cli` | The command line and the MCP server |
 

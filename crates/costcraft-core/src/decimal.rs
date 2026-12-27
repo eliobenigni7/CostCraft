@@ -312,23 +312,36 @@ pub fn apportion(total: Decimal, weights: &[Decimal]) -> Option<Vec<Decimal>> {
 /// No figure moves by a full unit of the last place, and opposite tables round to opposites.
 pub fn deliver(parts: &[Decimal], decimals: u8) -> (Decimal, Vec<Decimal>) {
     let total: Decimal = parts.iter().copied().sum();
+    let total = total.round(decimals);
+    (total, deliver_to(total, parts, &[], decimals))
+}
+
+/// Rounds parts so that they add up to `target`, which is their sum rounded either way. Parts that
+/// are `owed` more from earlier roundings are rounded up first.
+pub(crate) fn deliver_to(
+    target: Decimal,
+    parts: &[Decimal],
+    owed: &[Decimal],
+    decimals: u8,
+) -> Vec<Decimal> {
+    let total: Decimal = parts.iter().copied().sum();
     let first = parts.iter().find(|p| !p.is_zero());
     if total.0 < 0 || (total.0 == 0 && first.is_some_and(|p| p.0 < 0)) {
-        let mirror: Vec<Decimal> = parts.iter().map(|p| -*p).collect();
-        let (total, parts) = deliver(&mirror, decimals);
-        return (-total, parts.into_iter().map(Neg::neg).collect());
+        let mirror = |all: &[Decimal]| -> Vec<Decimal> { all.iter().map(|p| -*p).collect() };
+        let parts = deliver_to(-target, &mirror(parts), &mirror(owed), decimals);
+        return parts.into_iter().map(Neg::neg).collect();
     }
     let unit = unit(decimals);
-    let total = total.round(decimals);
     let rest = |i: usize| parts[i].0.rem_euclid(unit);
     let mut rounded: Vec<i128> = (0..parts.len()).map(|i| parts[i].0 - rest(i)).collect();
-    let left = (total.0 - rounded.iter().sum::<i128>()) / unit;
+    let left = (target.0 - rounded.iter().sum::<i128>()) / unit;
     let mut order: Vec<usize> = (0..parts.len()).filter(|i| rest(*i) != 0).collect();
-    order.sort_by_key(|i| (std::cmp::Reverse(rest(*i)), *i));
-    for i in order.into_iter().take(left as usize) {
+    let owed = |i: usize| owed.get(i).map_or(0, |o| o.0);
+    order.sort_by_key(|i| (std::cmp::Reverse(rest(*i) + owed(*i)), *i));
+    for i in order.into_iter().take(left.max(0) as usize) {
         rounded[i] += unit;
     }
-    (total, rounded.into_iter().map(Decimal).collect())
+    rounded.into_iter().map(Decimal).collect()
 }
 
 #[cfg(test)]

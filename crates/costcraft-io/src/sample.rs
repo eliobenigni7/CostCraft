@@ -694,6 +694,42 @@ fn rates(version: &str) -> Vec<Command> {
         .collect()
 }
 
+/// What no rule uses and no tier shows: the vendors behind each business unit.
+fn vendors() -> Report {
+    let mut analysis = Analysis::new(
+        "business-units",
+        vec![Axis::Object, Axis::Dimension("vendor".into())],
+    );
+    analysis.top = Some(5);
+    Report {
+        id: "vendors".into(),
+        name: "Vendors behind each business unit".into(),
+        note: "For the renewal round: which units a vendor's price touches.".into(),
+        analysis,
+        against: Some(Against::Version("budget".into())),
+        chart: Chart::Auto,
+        show: Show::Amounts,
+    }
+}
+
+fn centres() -> Report {
+    let mut analysis = Analysis::new(
+        "business-units",
+        vec![Axis::Dimension("cost-centre".into())],
+    );
+    analysis.columns = Some(Axis::Object);
+    analysis.top = Some(6);
+    Report {
+        id: "who-spends-for-whom".into(),
+        name: "Who spends, and for whom".into(),
+        note: "Cost centres of the ledger, by the business units their cost ends on.".into(),
+        analysis,
+        against: None,
+        chart: Chart::Stacked,
+        show: Show::ShareOfRow,
+    }
+}
+
 /// A complete model with actuals for January to March 2026, a budget and one scenario.
 ///
 /// The same `lines_per_month` always gives the same document.
@@ -756,6 +792,18 @@ pub fn sample_document(lines_per_month: usize) -> Document {
         "2026-04-07T09:15:00Z",
         vec![Command::PutScenario { scenario }],
     );
+    let reports = [
+        standard_reports(document.state()),
+        vec![vendors(), centres()],
+    ];
+    let put = |report| Command::PutReport {
+        report,
+        position: None,
+    };
+    let reports = reports.into_iter().flatten().map(put).collect();
+    document
+        .apply(reports, AUTHOR, "2026-04-08T11:00:00Z", None)
+        .expect("the sample is valid");
 
     // Opened as from a file: the steps that built it are history, not something to undo.
     Document::restore(

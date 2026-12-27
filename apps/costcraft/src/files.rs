@@ -11,10 +11,21 @@ pub enum Ask {
     SaveAs,
     ExportXlsx,
     ExportCsv,
+    /// These reports, read for what the top bar selects.
+    Deliver(Format, Vec<costcraft_core::Report>),
     SaveTemplate,
     OpenTemplate,
     Proposal,
     Source,
+}
+
+/// How reports are delivered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Format {
+    Html,
+    Xlsx,
+    /// One report only.
+    Csv,
 }
 
 /// Where paths come from. Tests answer the dialogs themselves.
@@ -33,7 +44,15 @@ impl Dialogs {
             return receive;
         }
         let dialog = rfd::FileDialog::new();
-        let name = name.to_string();
+        let name = match ask {
+            Ask::Deliver(_, reports) => match reports.as_slice() {
+                [only] => only
+                    .name
+                    .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "-"),
+                _ => format!("{name} reports"),
+            },
+            _ => name.to_string(),
+        };
         let ask = ask.clone();
         let work = move || match ask {
             Ask::Open => dialog
@@ -50,6 +69,17 @@ impl Dialogs {
             Ask::ExportCsv => dialog
                 .set_title("Choose a new or empty folder for the CSV files")
                 .pick_folder(),
+            Ask::Deliver(format, _) => {
+                let (kind, extension) = match format {
+                    Format::Html => ("Web page", "html"),
+                    Format::Xlsx => ("Excel workbook", "xlsx"),
+                    Format::Csv => ("CSV file", "csv"),
+                };
+                dialog
+                    .add_filter(kind, &[extension])
+                    .set_file_name(format!("{name}.{extension}"))
+                    .save_file()
+            }
             Ask::SaveTemplate => dialog
                 .add_filter("CostCraft template", &["json"])
                 .set_file_name(format!("{name}.template.json"))

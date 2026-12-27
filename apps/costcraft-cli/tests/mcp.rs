@@ -213,7 +213,7 @@ fn it_speaks_the_protocol_and_survives_nonsense() {
 
     let answer = agent.request("tools/list", json!({}));
     let tools = answer["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 10);
+    assert_eq!(tools.len(), 12);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["type"], "object");
         assert_eq!(
@@ -475,4 +475,59 @@ fn a_proposal_changes_nothing_until_the_user_approves_it() {
     write_json(root, "other.json", &other);
     let refusal = refused(root, 1, &["proposal", "approve", file, "other.json"]);
     assert!(refusal.contains("Another company"));
+}
+
+#[test]
+fn breakdowns_answer_an_agent_but_never_by_ledger_values_unasked() {
+    let dir = folders();
+    let dir = dir.path();
+    let secret = json!([
+        { "command": "put_report", "report": { "id": "payroll", "name": "One vendor",
+          "analysis": { "tier": "applications", "rows": ["object"], "filters":
+            [{ "axis": "dimension:vendor", "keys": [{ "value": "payroll" }] }] } } },
+        { "command": "put_report", "report": { "id": "apps", "name": "Applications",
+          "analysis": { "tier": "applications", "rows": ["object"] } } },
+    ]);
+    write_json(&dir.join("in"), "reports.json", &secret);
+    ok(&dir.join("in"), &["apply", "m.costcraft", "reports.json"]);
+
+    let mut agent = Agent::start(dir, &[]);
+    let on = |more: Value| march(more);
+    let by_source = agent.figures(
+        "breakdown",
+        on(json!({ "tier": "applications", "rows": ["object", "through:cost-items"] })),
+    );
+    assert_eq!(by_source["totals"][0], "1350.1");
+    assert_eq!(by_source["truncated"], false);
+    for hidden in [
+        json!({ "tier": "applications", "rows": ["dimension:vendor"] }),
+        json!({ "tier": "applications", "columns": "dimension:vendor" }),
+        json!({ "tier": "applications", "where": ["dimension:vendor=Payroll"] }),
+        json!({ "tier": "applications", "except": ["dimension:vendor=Payroll"] }),
+    ] {
+        let text = agent.refusal("breakdown", on(hidden));
+        assert!(text.contains("--share-ledger-lines"), "{text}");
+    }
+    agent.refusal("read_report", on(json!({ "report": "payroll" })));
+    let read = agent.figures("read_report", on(json!({ "report": "apps" })));
+    assert_eq!(read["rows"][0]["name"], "CRM");
+    let model = agent.figures("describe_model", json!({ "path": "m.costcraft" }));
+    assert_eq!(model["reports"][0]["id"], "payroll");
+    assert_eq!(
+        model["reports"][0]["analysis"]["filters"][0]["keys"],
+        json!([])
+    );
+    assert!(model["withheld"].is_string());
+    let kept = json!({ "command": "put_report", "report": by_source["report"] });
+    let changed = agent.figures("preview_changes", march(json!({ "commands": [kept] })));
+    assert_eq!(changed["rows_total"], 0);
+
+    let mut agent = Agent::start(dir, &["--share-ledger-lines"]);
+    let vendors = agent.figures(
+        "breakdown",
+        on(json!({ "tier": "applications", "rows": ["dimension:vendor"], "top": 1 })),
+    );
+    assert_eq!(vendors["rows"][0]["name"], "Payroll");
+    let read = agent.figures("read_report", on(json!({ "report": "payroll" })));
+    assert_eq!(read["totals"][0], "1000");
 }

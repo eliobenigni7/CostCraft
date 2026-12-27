@@ -12,7 +12,7 @@ use costcraft_core::*;
 use costcraft_io as io;
 use serde::Serialize;
 
-use ops::{Fail, Res, RunArgs, WithArgs, refs, run_all};
+use ops::{BreakdownArgs, Fail, Res, RunArgs, WithArgs, refs, run_all};
 
 /// Works on a CostCraft file: recorded technology spend and how it becomes the cost of what
 /// uses it.
@@ -109,6 +109,27 @@ enum Cmd {
         #[command(flatten)]
         with: WithArgs,
     },
+    /// Cost of a tier by what you choose, such as each business unit by vendor
+    ///
+    /// Rows, columns and filters take: object, group, period, quarter, year, reason,
+    /// dimension:ID, through:TIER, category:TAXONOMY, top-category:TAXONOMY, attribute:ID.
+    /// Figures are rounded so that every column adds up, in JSON too.
+    Breakdown {
+        file: PathBuf,
+        #[command(flatten)]
+        run: RunArgs,
+        #[command(flatten)]
+        ask: BreakdownArgs,
+        /// Also write it to this CSV file, with a column for each level of rows
+        #[arg(long)]
+        csv: Option<PathBuf>,
+        /// Keep it in the file as a report with this name
+        #[arg(long)]
+        save: Option<String>,
+    },
+    /// Read, deliver or add the reports saved in the file
+    #[command(subcommand)]
+    Report(ReportCmd),
     /// From the cost of an object, net of what it passed to its peers, back to its ledger lines
     Trace {
         file: PathBuf,
@@ -182,6 +203,46 @@ struct ExportTo {
     /// Folder for one CSV file per table
     #[arg(long)]
     csv: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum ReportCmd {
+    /// The saved reports, and why any of them cannot be read
+    List { file: PathBuf },
+    /// The figures of one report
+    Show {
+        file: PathBuf,
+        id: Id,
+        #[command(flatten)]
+        run: RunArgs,
+        /// Also write it to this CSV file, with a column for each level of rows
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
+    /// Reports as one page to mail or print, or as a workbook with charts
+    Deliver {
+        file: PathBuf,
+        #[command(flatten)]
+        run: RunArgs,
+        /// Only this report; repeat it for more
+        #[arg(long)]
+        only: Vec<Id>,
+        #[command(flatten)]
+        to: DeliverTo,
+    },
+    /// Add the usual reports that the file does not have yet
+    Standard { file: PathBuf },
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct DeliverTo {
+    /// Page to write
+    #[arg(long)]
+    html: Option<PathBuf>,
+    /// Workbook to write
+    #[arg(long)]
+    xlsx: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -410,6 +471,33 @@ fn dispatch(cli: Cli) -> Res<bool> {
             let report = ops::compare_report(&refs(&a), &refs(&b));
             output::show(json, &report, output::compare)?;
         }
+        Cmd::Breakdown {
+            file,
+            run,
+            ask,
+            csv,
+            save,
+        } => {
+            let (document, runs) = calculate(&file, &run)?;
+            let state = document.state();
+            let mut report = ask.report(&state.model)?;
+            if let Some(name) = &save {
+                report.name = name.clone();
+                report.id = ops::free_id(state, name);
+            }
+            let answer = ops::answer(state, &runs, &report)?;
+            read_out(json, &answer, csv.as_deref())?;
+            if save.is_some() {
+                let command = Command::PutReport {
+                    report,
+                    position: None,
+                };
+                // Stdout holds the figures.
+                let applied = store(&file, vec![command], &author(), false)?;
+                eprintln!("{}", output::safe(applied.text().trim_end()));
+            }
+        }
+        Cmd::Report(what) => return report(json, what, &author()),
         Cmd::Trace {
             file,
             object,
@@ -626,7 +714,7 @@ fn apply(document: &mut Document, commands: Vec<Command>, author: &str) -> Res<A
     })
 }
 
-fn change(json: bool, file: &Path, commands: Vec<Command>, author: &str, dry_run: bool) -> Res<()> {
+fn store(file: &Path, commands: Vec<Command>, author: &str, dry_run: bool) -> Res<Applied> {
     let io::Opened {
         mut document,
         stamp,
@@ -637,7 +725,99 @@ fn change(json: bool, file: &Path, commands: Vec<Command>, author: &str, dry_run
     } else {
         io::save(&document, file, Some(&stamp))?;
     }
-    output::show(json, &applied, Applied::text)
+    Ok(applied)
+}
+
+fn change(json: bool, file: &Path, commands: Vec<Command>, author: &str, dry_run: bool) -> Res<()> {
+    output::show(
+        json,
+        &store(file, commands, author, dry_run)?,
+        Applied::text,
+    )
+}
+
+fn read_out(json: bool, answer: &Answer, csv: Option<&Path>) -> Res<()> {
+    if let Some(path) = csv {
+        must_be_new(path)?;
+        io::export_report_csv(answer, path)?;
+    }
+    output::show(json, &ops::figures(answer), |_| output::answer(answer))
+}
+
+fn report(json: bool, what: ReportCmd, author: &str) -> Res<bool> {
+    match what {
+        ReportCmd::List { file } => {
+            let document = io::open(&file)?.document;
+            output::show(json, &ops::reports(document.state()), |r| {
+                output::reports(r)
+            })?;
+        }
+        ReportCmd::Show { file, id, run, csv } => {
+            let document = io::open(&file)?.document;
+            let state = document.state();
+            let report = ops::saved(state, &id)?;
+            let answer = ops::answer(state, &run_all(state, &run)?, report)?;
+            read_out(json, &answer, csv.as_deref())?;
+        }
+        ReportCmd::Deliver {
+            file,
+            run,
+            only,
+            to,
+        } => {
+            let document = io::open(&file)?.document;
+            let state = document.state();
+            let reports: Vec<&Report> = if only.is_empty() {
+                state.reports.iter().collect()
+            } else {
+                only.iter()
+                    .map(|id| ops::saved(state, id))
+                    .collect::<Res<_>>()?
+            };
+            let runs = run_all(state, &run)?;
+            let mut answers = Vec::new();
+            let mut left_out = Vec::new();
+            for report in reports {
+                match ops::answer(state, &runs, report) {
+                    Ok(answer) => answers.push(answer),
+                    Err(e) => left_out.push(format!("\"{}\" was left out: {e}", report.name)),
+                }
+            }
+            if answers.is_empty() {
+                left_out.insert(0, "there are no reports to deliver".into());
+                return Err(left_out.join("; ").into());
+            }
+            let path = to.html.as_ref().or(to.xlsx.as_ref()).expect("clap asks");
+            must_be_new(path)?;
+            if to.html.is_some() {
+                io::export_reports_html(&refs(&runs), &answers, path)?;
+            } else {
+                io::export_reports_xlsx(&refs(&runs), &answers, path)?;
+            }
+            show_written(json, &[path.display().to_string()])?;
+            for problem in &left_out {
+                eprintln!("{}", output::safe(&format!("warning: {problem}")));
+            }
+            return Ok(left_out.is_empty());
+        }
+        ReportCmd::Standard { file } => {
+            let document = io::open(&file)?.document;
+            let state = document.state();
+            let commands: Vec<Command> = standard_reports(state)
+                .into_iter()
+                .filter(|r| !state.reports.iter().any(|s| s.id == r.id))
+                .map(|report| Command::PutReport {
+                    report,
+                    position: None,
+                })
+                .collect();
+            if commands.is_empty() {
+                return Err("the file already has the standard reports".into());
+            }
+            change(json, &file, commands, author, false)?;
+        }
+    }
+    Ok(true)
 }
 
 /// A profile as proposed, with what the user has to settle. Saved to a file and corrected, it

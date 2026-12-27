@@ -19,7 +19,8 @@ use crate::Error;
 use crate::disk::{commit, file_error, stage};
 
 const FORMAT: &str = "costcraft";
-const FORMAT_VERSION: u32 = 1;
+/// Version 2 added saved reports, which a program for version 1 would lose on saving.
+const FORMAT_VERSION: u32 = 2;
 const MANIFEST: &str = "manifest.json";
 const LEDGER_HEADER: [&str; 3] = ["row", "amount", "currency"];
 const METRICS_HEADER: [&str; 6] = ["metric", "version", "period", "object", "to", "value"];
@@ -81,6 +82,8 @@ struct StateFile {
     closed_models: Vec<Arc<Model>>,
     closings: Vec<ClosingRow>,
     scenarios: Vec<Scenario>,
+    #[serde(default)]
+    reports: Vec<Report>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -131,6 +134,7 @@ pub fn open(path: &Path) -> Result<Opened, Error> {
         rates: rest.rates.into_iter().collect(),
         closings,
         scenarios: rest.scenarios,
+        reports: rest.reports,
     };
     let document = Document::restore(state, journal, manifest.revision)
         .map_err(|e| Error::Format(format!("the file does not hold a valid model:\n{e}")))?;
@@ -200,9 +204,9 @@ fn open_package(path: &Path) -> Result<Package, Error> {
             path.display()
         )));
     }
-    if header.format_version != FORMAT_VERSION {
+    if !(1..=FORMAT_VERSION).contains(&header.format_version) {
         return Err(Error::Format(format!(
-            "{} has format version {}, and this CostCraft reads version {FORMAT_VERSION}. \
+            "{} has format version {}, and this CostCraft reads up to version {FORMAT_VERSION}. \
              Open it with a newer CostCraft",
             path.display(),
             header.format_version
@@ -603,6 +607,7 @@ fn state_file(state: &State) -> StateFile {
         closed_models,
         closings,
         scenarios: state.scenarios.clone(),
+        reports: state.reports.clone(),
     }
 }
 

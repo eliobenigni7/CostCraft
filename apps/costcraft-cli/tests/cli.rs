@@ -473,3 +473,78 @@ fn check_fails_when_a_period_cannot_be_calculated() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("CRM") && text.contains("ERP"), "{text}");
 }
+
+#[test]
+fn cost_breaks_down_by_vendor_and_the_question_can_be_kept() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    small_model(dir);
+    let ask = [
+        "breakdown",
+        "m.costcraft",
+        "applications",
+        MARCH[0],
+        MARCH[1],
+        "--rows",
+        "object,dimension:vendor",
+    ];
+    let report = ok_json(dir, &ask);
+    let row = |name: &str, depth: u64| {
+        let rows = report["rows"].as_array().unwrap();
+        rows.iter()
+            .find(|r| r["name"] == name && r["depth"] == depth)
+            .unwrap_or_else(|| panic!("{name} in {report}"))["figures"][0]
+            .clone()
+    };
+    // 1050 for CRM is 750 of staff by users and the 300 of cloud tagged with it.
+    assert_eq!(row("CRM", 0), "1050");
+    assert_eq!(row("Payroll", 1), "750");
+    assert_eq!(report["totals"][0], "1350.1");
+
+    let only = [
+        &ask[..],
+        &["--where", "object=ERP", "--save", "ERP vendors"],
+    ]
+    .concat();
+    let text = ok(dir, &only);
+    assert!(text.contains("250.00") && !text.contains("CRM"), "{text}");
+    let saved = ok_json(dir, &["report", "list", "m.costcraft"]);
+    assert_eq!(saved[0]["id"], "erp-vendors");
+    let show = ["report", "show", "m.costcraft", "erp-vendors"];
+    let show = [&show[..], &MARCH].concat();
+    assert_eq!(ok_json(dir, &show)["totals"][0], "250");
+    ok(dir, &[&show[..], &["--csv", "erp.csv"]].concat());
+    refused(dir, 1, &[&show[..], &["--csv", "erp.csv"]].concat());
+
+    let error = refused(dir, 1, &[&ask[..], &["--where", "object=NOBODY"]].concat());
+    assert!(error.contains("NOBODY"), "{error}");
+    refused(dir, 2, &[&ask[..], &["--sort", "sideways"]].concat());
+    refused(dir, 1, &[&ask[..], &["--against", "version:gone"]].concat());
+    refused(dir, 1, &[&ask[..], &["--against", "yesterday"]].concat());
+}
+
+#[test]
+fn reports_are_added_and_delivered_without_the_broken_one() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    small_model(dir);
+    ok(dir, &["report", "standard", "m.costcraft"]);
+    refused(dir, 1, &["report", "standard", "m.costcraft"]);
+    let deliver = ["report", "deliver", "m.costcraft", MARCH[0], MARCH[1]];
+    ok(dir, &[&deliver[..], &["--html", "all.html"]].concat());
+    ok(dir, &[&deliver[..], &["--xlsx", "all.xlsx"]].concat());
+    refused(dir, 1, &[&deliver[..], &["--html", "all.html"]].concat());
+    refused(dir, 2, &deliver);
+
+    let broken = json!([{ "command": "put_report", "report":
+        { "id": "gone", "name": "Gone", "analysis": { "tier": "nowhere", "rows": ["object"] } } }]);
+    write_json(dir, "broken.json", &broken);
+    ok(dir, &["apply", "m.costcraft", "broken.json"]);
+    let error = refused(dir, 1, &[&deliver[..], &["--html", "rest.html"]].concat());
+    assert!(
+        error.contains("Gone") && error.contains("nowhere"),
+        "{error}"
+    );
+    let page = std::fs::read_to_string(dir.join("rest.html")).unwrap();
+    assert!(page.contains("by month") && !page.contains("Gone"));
+}

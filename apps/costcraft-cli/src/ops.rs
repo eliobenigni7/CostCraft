@@ -98,6 +98,227 @@ pub fn run_all(state: &State, args: &RunArgs) -> Res<Vec<Run>> {
     Ok(runs)
 }
 
+/// A question about the cost of a tier, as the command line and agents write it.
+#[derive(Debug, Clone, clap::Args, Deserialize)]
+pub struct BreakdownArgs {
+    /// Tier whose cost is broken down
+    pub tier: Id,
+    /// Levels of rows, outermost first, such as object,dimension:vendor
+    #[arg(long, value_delimiter = ',', default_value = "object")]
+    #[serde(default = "objects")]
+    pub rows: Vec<Axis>,
+    /// What the columns are, such as period
+    #[arg(long)]
+    pub columns: Option<Axis>,
+    /// Keep only this, such as "dimension:vendor=Example Cloud"; repeat it for more values.
+    /// Cost objects and categories go by id, and nothing after = is what has no value
+    #[arg(long = "where", value_name = "WHAT=VALUE")]
+    #[serde(default, rename = "where")]
+    pub keep: Vec<String>,
+    /// Leave this out, written like --where
+    #[arg(long, value_name = "WHAT=VALUE")]
+    #[serde(default)]
+    pub except: Vec<String>,
+    /// everything, allocated or unallocated
+    #[arg(long, default_value = "everything", value_parser = word::<Include>)]
+    #[serde(default)]
+    pub include: Include,
+    /// Most members to tell apart at each level; the rest are added together
+    #[arg(long)]
+    pub top: Option<u32>,
+    /// value, change or name
+    #[arg(long, default_value = "value", value_parser = word::<SortBy>)]
+    #[serde(default)]
+    pub sort: SortBy,
+    /// Compare with version:ID, previous_periods or previous_year
+    #[arg(long)]
+    pub against: Option<String>,
+    /// amounts, share_of_row or share_of_column
+    #[arg(long, default_value = "amounts", value_parser = word::<Show>)]
+    #[serde(default)]
+    pub show: Show,
+}
+
+fn objects() -> Vec<Axis> {
+    vec![Axis::Object]
+}
+
+/// One of the words the file format uses, with a hyphen or an underscore.
+fn word<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+    serde_json::from_value(text.replace('-', "_").into()).map_err(|e| e.to_string())
+}
+
+impl BreakdownArgs {
+    pub fn report(&self, model: &Model) -> Res<Report> {
+        let mut analysis = Analysis::new(&self.tier, self.rows.clone());
+        analysis.columns = self.columns.clone();
+        analysis.include = self.include;
+        analysis.top = self.top;
+        analysis.sort = self.sort;
+        for (texts, except) in [(&self.keep, false), (&self.except, true)] {
+            for text in texts {
+                let (axis, value) = text
+                    .split_once('=')
+                    .ok_or_else(|| format!("\"{text}\" is not WHAT=VALUE"))?;
+                let axis: Axis = axis.parse()?;
+                let is_object = matches!(axis, Axis::Object | Axis::Group | Axis::Through(_));
+                if is_object && !value.is_empty() && !model.objects.contains_key(value) {
+                    return Err(format!("cost object \"{value}\" does not exist").into());
+                }
+                if axis == Axis::Object && model.parents().contains(value) {
+                    return Err(format!(
+                        "\"{value}\" is the sum of the cost objects below it; write group={value} \
+                         for a topmost parent"
+                    )
+                    .into());
+                }
+                if axis == Axis::Reason && !value.is_empty() {
+                    word::<Reason>(value)?;
+                }
+                let key = match value {
+                    "" => Key::None,
+                    value => Key::Value(value.into()),
+                };
+                let filters = &mut analysis.filters;
+                match filters
+                    .iter_mut()
+                    .find(|f| f.axis == axis && f.except == except)
+                {
+                    Some(filter) => filter.keys.push(key),
+                    None => filters.push(Filter {
+                        axis,
+                        keys: vec![key],
+                        except,
+                    }),
+                }
+            }
+        }
+        let against = match self.against.as_deref() {
+            None => None,
+            Some(text) => Some(match text.split_once(':') {
+                Some(("version", id)) => Against::Version(id.into()),
+                _ => word(text)?,
+            }),
+        };
+        Ok(Report {
+            id: "breakdown".into(),
+            name: "Breakdown".into(),
+            note: String::new(),
+            analysis,
+            against,
+            chart: Chart::Auto,
+            show: self.show,
+        })
+    }
+}
+
+/// An id for a report with this name that no report has.
+pub fn free_id(state: &State, name: &str) -> Id {
+    let words: Vec<String> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let base = match words.join("-") {
+        id if id.is_empty() => "report".to_string(),
+        id => id,
+    };
+    std::iter::once(base.clone())
+        .chain((2..).map(|n| format!("{base}-{n}")))
+        .find(|id| !state.reports.iter().any(|r| r.id == *id))
+        .expect("there is always a next number")
+}
+
+pub fn saved<'a>(state: &'a State, id: &str) -> Res<&'a Report> {
+    let found = state.reports.iter().find(|r| r.id == id);
+    found.ok_or_else(|| format!("report \"{id}\" does not exist").into())
+}
+
+/// Reads a report for these runs, and calculates the other side when it compares.
+pub fn answer(state: &State, runs: &[Run], report: &Report) -> Res<Answer> {
+    let keys: Vec<RunKey> = runs.iter().map(|r| r.key.clone()).collect();
+    let other = report.against.as_ref().map_or(vec![], |a| a.keys(&keys));
+    let other = other
+        .iter()
+        .map(|key| run(state, key))
+        .collect::<Result<Vec<Run>, Error>>()?;
+    Ok(report.answer(state, &refs(runs), &refs(&other))?)
+}
+
+/// A report's figures without what only a chart needs.
+#[derive(Debug, Serialize)]
+pub struct Figures<'a> {
+    /// The question, in the form that `put_report` takes.
+    pub report: &'a Report,
+    pub about: &'a str,
+    pub currency: &'a str,
+    pub filters: &'a [String],
+    pub notes: &'a [String],
+    pub levels: &'a [String],
+    pub columns: Vec<String>,
+    pub rows: Vec<FigureRow<'a>>,
+    pub totals: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FigureRow<'a> {
+    pub depth: usize,
+    pub name: &'a str,
+    pub key: &'a Key,
+    /// The rows below it are parts of it.
+    pub is_parent: bool,
+    /// One for each column. Amounts are text; shares are fractions of 1.
+    pub figures: Vec<serde_json::Value>,
+}
+
+pub fn figures(answer: &Answer) -> Figures<'_> {
+    let values = |cells: &[Decimal]| -> Vec<serde_json::Value> {
+        let value = |f| match f {
+            Figure::Amount(a) | Figure::Change(a) => serde_json::json!(a),
+            Figure::Share(s) | Figure::Growth(s) => serde_json::json!(s),
+        };
+        answer.figures(cells).into_iter().map(value).collect()
+    };
+    Figures {
+        report: &answer.report,
+        about: &answer.about,
+        currency: &answer.currency,
+        filters: &answer.filters,
+        notes: &answer.notes,
+        levels: &answer.levels,
+        columns: answer.columns(),
+        rows: answer
+            .pivot
+            .rows
+            .iter()
+            .map(|r| FigureRow {
+                depth: r.depth,
+                name: &r.member.name,
+                key: &r.member.key,
+                is_parent: r.is_parent,
+                figures: values(&r.cells),
+            })
+            .collect(),
+        totals: values(&answer.pivot.totals),
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SavedReport {
+    #[serde(flatten)]
+    pub report: Report,
+    /// Why it cannot be read as things are.
+    pub problems: Vec<String>,
+}
+
+pub fn reports(state: &State) -> Vec<SavedReport> {
+    let saved = |report: &Report| SavedReport {
+        report: report.clone(),
+        problems: report.problems(state),
+    };
+    state.reports.iter().map(saved).collect()
+}
+
 /// What a report was calculated from.
 #[derive(Debug, Serialize)]
 pub struct Basis {
@@ -797,6 +1018,7 @@ pub fn info(document: &Document) -> Info {
             ("assignment_rules", model.assignment_rules.len()),
             ("allocation_rules", model.allocation_rules.len()),
             ("taxonomies", model.taxonomies.len()),
+            ("reports", state.reports.len()),
             ("imports", state.batches.len()),
             (
                 "ledger_lines",

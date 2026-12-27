@@ -114,6 +114,14 @@ pub enum Command {
     RemoveScenario {
         id: Id,
     },
+    PutReport {
+        report: Report,
+        #[serde(default)]
+        position: Option<usize>,
+    },
+    RemoveReport {
+        id: Id,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -186,6 +194,8 @@ impl Command {
             Command::ReopenPeriod { version, period } => format!("Reopen {version} {period}"),
             Command::PutScenario { scenario } => format!("Set scenario \"{}\"", scenario.name),
             Command::RemoveScenario { id } => format!("Remove scenario \"{id}\""),
+            Command::PutReport { report, .. } => format!("Set report \"{}\"", report.name),
+            Command::RemoveReport { id } => format!("Remove report \"{id}\""),
         }
     }
 
@@ -213,6 +223,8 @@ impl Command {
                 | Command::ReopenPeriod { .. }
                 | Command::PutScenario { .. }
                 | Command::RemoveScenario { .. }
+                | Command::PutReport { .. }
+                | Command::RemoveReport { .. }
         )
     }
 }
@@ -465,6 +477,12 @@ impl State {
             }
             Command::RemoveScenario { id } => {
                 remove(&mut self.scenarios, "scenario", &id, |s| s.id == id)?;
+            }
+            Command::PutReport { report, position } => {
+                put(&mut self.reports, report, position, |a, b| a.id == b.id);
+            }
+            Command::RemoveReport { id } => {
+                remove(&mut self.reports, "report", &id, |r| r.id == id)?;
             }
         }
         Ok(())

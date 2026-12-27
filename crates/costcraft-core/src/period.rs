@@ -38,6 +38,24 @@ impl Period {
         }
     }
 
+    /// This many months later, or earlier when negative.
+    pub fn plus(self, months: i32) -> Option<Self> {
+        let at = i32::from(self.year) * 12 + i32::from(self.month) - 1 + months;
+        let year = u16::try_from(at.div_euclid(12)).ok()?;
+        Self::new(year, at.rem_euclid(12) as u8 + 1)
+    }
+
+    /// How many months later than `earlier`.
+    pub fn months_since(self, earlier: Self) -> i32 {
+        let at = |p: Self| i32::from(p.year()) * 12 + i32::from(p.month());
+        at(self) - at(earlier)
+    }
+
+    /// From 1 to 4, counted from the first month of the fiscal year.
+    pub fn fiscal_quarter(self, start_month: u8) -> u8 {
+        (self.month + 12 - start_month.clamp(1, 12)) % 12 / 3 + 1
+    }
+
     /// The fiscal year this month falls in, named after the calendar year in which it ends.
     pub fn fiscal_year(self, start_month: u8) -> u16 {
         self.year + u16::from(start_month > 1 && self.month >= start_month)

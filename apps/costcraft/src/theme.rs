@@ -75,6 +75,14 @@ pub fn palette(ui: &egui::Ui) -> Palette {
     if ui.visuals().dark_mode { DARK } else { LIGHT }
 }
 
+/// A colour of a chart.
+pub fn paint(ui: &egui::Ui, paint: costcraft_io::Paint) -> Color32 {
+    let (light, dark) = paint.rgb();
+    let rgb = if ui.visuals().dark_mode { dark } else { light };
+    let [_, r, g, b] = rgb.to_be_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
 pub fn body() -> FontId {
     FontId::proportional(13.0)
 }

@@ -815,7 +815,7 @@ impl CostObject {
 }
 
 /// Deep enough for any organisation, and shallow enough to walk by recursion.
-const MAX_DEPTH: usize = 32;
+pub(crate) const MAX_DEPTH: usize = 32;
 
 pub(crate) fn id_problem(id: &str) -> Option<&'static str> {
     if id.is_empty() || id.len() > 120 {

@@ -104,14 +104,10 @@ impl RunCache {
 
     /// Runs every month of a selection, several at once.
     pub fn runs(&self, stage: Stage, state: &State, view: &View) -> Result<Vec<Arc<Run>>, Failure> {
-        let keys: Vec<RunKey> = months(state, view)
-            .into_iter()
-            .map(|period| RunKey {
-                version: view.version.clone(),
-                period,
-                scenario: view.scenario.clone(),
-            })
-            .collect();
+        self.all(stage, state, &keys(state, view))
+    }
+
+    fn all(&self, stage: Stage, state: &State, keys: &[RunKey]) -> Result<Vec<Arc<Run>>, Failure> {
         std::thread::scope(|scope| {
             let handles: Vec<_> = keys
                 .iter()
@@ -128,6 +124,64 @@ impl RunCache {
                 .collect()
         })
     }
+
+    /// The runs of a selection, and those that a report holds them against.
+    pub fn sides(
+        &self,
+        stage: Stage,
+        state: &State,
+        view: &View,
+        against: Option<&Against>,
+    ) -> Result<Sides, String> {
+        let keys = keys(state, view);
+        let run = |keys: &[RunKey]| {
+            self.all(stage, state, keys)
+                .map_err(|f| format!("{}: {}", f.period, f.error))
+        };
+        Ok(Sides {
+            runs: run(&keys)?,
+            against: run(&against.map_or(vec![], |a| a.keys(&keys)))?,
+        })
+    }
+
+    /// Answers a report for a selection.
+    pub fn answer(
+        &self,
+        stage: Stage,
+        state: &State,
+        view: &View,
+        report: &Report,
+    ) -> Result<Answer, String> {
+        let problems = report.problems(state);
+        if !problems.is_empty() {
+            return Err(problems.join("\n"));
+        }
+        let sides = self.sides(stage, state, view, report.against.as_ref())?;
+        report
+            .answer(state, &refs(&sides.runs), &refs(&sides.against))
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn keys(state: &State, view: &View) -> Vec<RunKey> {
+    months(state, view)
+        .into_iter()
+        .map(|period| RunKey {
+            version: view.version.clone(),
+            period,
+            scenario: view.scenario.clone(),
+        })
+        .collect()
+}
+
+/// Both sides of a comparison. The second is empty when there is none.
+pub struct Sides {
+    pub runs: Vec<Arc<Run>>,
+    pub against: Vec<Arc<Run>>,
+}
+
+pub fn refs(runs: &[Arc<Run>]) -> Vec<&Run> {
+    runs.iter().map(|r| &**r).collect()
 }
 
 /// Why a selection has no figures.
@@ -333,7 +387,7 @@ pub fn claims(run: &Run, rules: &[AssignmentRule]) -> Vec<Claim> {
 }
 
 pub fn build(key: (Stage, View), runs: Vec<Arc<Run>>, model: Arc<Model>) -> Results {
-    let refs: Vec<&Run> = runs.iter().map(|r| &**r).collect();
+    let refs = refs(&runs);
     let decimals = model.settings.decimals;
     let mut claimed: HashMap<Id, Claim> = HashMap::new();
     for run in &refs {

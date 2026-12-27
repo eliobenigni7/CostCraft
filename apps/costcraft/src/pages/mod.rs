@@ -8,6 +8,7 @@ pub mod ledger;
 pub mod model;
 pub mod overview;
 pub mod proposals;
+pub mod reports;
 pub mod results;
 pub mod rules;
 pub mod scenarios;
@@ -20,6 +21,7 @@ pub struct Pages {
     pub overview: overview::Overview,
     pub flow: flow::FlowPage,
     pub results: results::ResultsPage,
+    pub reports: reports::Reports,
     pub compare: compare::Compare,
     pub unallocated: unallocated::UnallocatedPage,
     pub ledger: ledger::Ledger,
@@ -34,7 +36,7 @@ pub struct Pages {
 impl Pages {
     /// Edits typed into a form and not applied yet.
     pub fn pending(&self) -> usize {
-        self.rules.pending() + self.model.pending()
+        self.rules.pending() + self.model.pending() + self.reports.pending()
     }
 }
 

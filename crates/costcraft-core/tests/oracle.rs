@@ -1918,6 +1918,146 @@ fn the_order_of_imports_changes_no_line_share() {
     assert_eq!(moved_by_order(14_000_000, 4000, shares), Vec::<u64>::new());
 }
 
+/// The breakdown of one run, as members of the row and the column with their figure.
+fn grid(run: &Run, tier: &Tier, row: Axis, column: Option<Axis>) -> BTreeMap<(Key, Key), Decimal> {
+    let mut question = Analysis::new(&tier.id, vec![row]);
+    question.columns = column;
+    let runs = [run];
+    let series = Series {
+        name: "",
+        runs: &runs,
+    };
+    let p = pivot(&[series], &question).unwrap();
+    assert_eq!(p.total(), run.ledger_total, "{question:?}");
+    let mut out = BTreeMap::new();
+    for row in &p.rows {
+        for (column, cell) in p.columns.iter().zip(&row.cells) {
+            out.insert((row.member.key.clone(), column.key.clone()), *cell);
+        }
+    }
+    out
+}
+
+fn margin(grid: &BTreeMap<(Key, Key), Decimal>, row: bool) -> BTreeMap<Key, Decimal> {
+    let mut out: BTreeMap<Key, Decimal> = BTreeMap::new();
+    for ((r, c), amount) in grid {
+        *out.entry(if row { r } else { c }.clone()).or_default() += *amount;
+    }
+    out.retain(|_, amount| !amount.is_zero());
+    out
+}
+
+/// By object, what the tier table says; by value, what the ledger says; both to the last decimal.
+/// Where they cross, what the traces say.
+#[test]
+fn a_breakdown_agrees_with_the_tables_the_ledger_and_the_traces() {
+    let mut crossed = 0;
+    for (seed, case, r) in runnable(15_000_000, 1500) {
+        let mut by_value: BTreeMap<(Id, Key), Decimal> = BTreeMap::new();
+        for b in &r.batches {
+            for line in 0..b.cells.len() {
+                for d in &r.model.dimensions {
+                    let value = fold(b.batch.lines.dimension(&d.id, line));
+                    let key = match value.as_str() {
+                        "" => Key::None,
+                        v => Key::Value(v.into()),
+                    };
+                    *by_value.entry((d.id.clone(), key)).or_default() += b.amount(line);
+                }
+            }
+        }
+        let rows = reconciliation(&[&r]);
+        let of_tier = |t: usize| {
+            let mut out: BTreeMap<Key, Decimal> = tier_costs(&[&r], &r.model.tiers[t].id)
+                .into_iter()
+                .map(|(id, c)| (Key::Value(id), c.net()))
+                .collect();
+            out.insert(Key::Unallocated, rows[t + 1].unallocated_before);
+            out.retain(|_, amount| !amount.is_zero());
+            out
+        };
+        for (t, tier) in r.model.tiers.iter().enumerate() {
+            for d in &r.model.dimensions {
+                let g = grid(&r, tier, Axis::Object, Some(Axis::Dimension(d.id.clone())));
+                assert_eq!(margin(&g, true), of_tier(t), "seed {seed} {}", tier.id);
+                let mut values: BTreeMap<Key, Decimal> = by_value
+                    .iter()
+                    .filter(|((of, _), _)| *of == d.id)
+                    .map(|((_, key), amount)| (key.clone(), *amount))
+                    .collect();
+                values.retain(|_, amount| !amount.is_zero());
+                assert_eq!(
+                    margin(&g, false),
+                    values,
+                    "seed {seed} {} {}",
+                    tier.id,
+                    d.id
+                );
+
+                let mut traced: BTreeMap<(Key, Key), Decimal> = BTreeMap::new();
+                for id in tier_costs(&[&r], &tier.id).into_keys() {
+                    for l in trace(&r, &TraceTarget::Object(id.clone())).unwrap().lines {
+                        let lines = &r.batches[l.batch as usize].batch.lines;
+                        let key = match fold(lines.dimension(&d.id, l.line as usize)).as_str() {
+                            "" => Key::None,
+                            v => Key::Value(v.into()),
+                        };
+                        *traced.entry((Key::Value(id.clone()), key)).or_default() += l.share;
+                    }
+                }
+                let cells: BTreeSet<&(Key, Key)> = traced
+                    .keys()
+                    .chain(g.keys().filter(|(row, _)| *row != Key::Unallocated))
+                    .collect();
+                for cell in cells {
+                    let zero = Decimal::ZERO;
+                    let (a, b) = (
+                        g.get(cell).unwrap_or(&zero),
+                        traced.get(cell).unwrap_or(&zero),
+                    );
+                    assert!(
+                        (*a - *b).abs() < "0.000001".parse().unwrap(),
+                        "seed {seed} {} {cell:?}: breakdown {a}, trace {b}",
+                        tier.id
+                    );
+                    crossed += 1;
+                    let mut question = Analysis::new(&tier.id, vec![Axis::Object]);
+                    question.columns = Some(Axis::Dimension(d.id.clone()));
+                    let at = [
+                        (Axis::Object, cell.0.clone()),
+                        (Axis::Dimension(d.id.clone()), cell.1.clone()),
+                    ];
+                    let lines = pivot_lines(&[&r], &question, &at).unwrap();
+                    let sum: Decimal = lines.iter().map(|(_, l)| l.share).sum();
+                    assert!(
+                        (*a - sum).abs() < "0.000001".parse().unwrap(),
+                        "seed {seed} {} {cell:?}: breakdown {a}, lines {sum}",
+                        tier.id
+                    );
+                }
+            }
+            for (e, earlier) in r.model.tiers[..t].iter().enumerate() {
+                let through = Axis::Through(earlier.id.clone());
+                let g = grid(&r, tier, through, Some(Axis::Object));
+                assert_eq!(margin(&g, true), of_tier(e), "seed {seed} {}", tier.id);
+                assert_eq!(margin(&g, false), of_tier(t), "seed {seed} {}", tier.id);
+            }
+        }
+        let _ = case;
+    }
+    assert!(crossed > 5_000, "{crossed}");
+}
+
+#[test]
+fn the_order_of_imports_changes_no_breakdown() {
+    let view = |r: &Run| {
+        let last = r.model.tiers.last().unwrap();
+        let d = &r.model.dimensions[0].id;
+        grid(r, last, Axis::Object, Some(Axis::Dimension(d.clone())))
+    };
+    assert_eq!(moved_by_order(16_000_000, 2000, view), Vec::<u64>::new());
+}
+
 #[test]
 #[ignore = "prints one case: SEED=n cargo test --test oracle show -- --ignored --nocapture"]
 fn show() {
