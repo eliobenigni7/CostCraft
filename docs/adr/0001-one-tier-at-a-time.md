@@ -10,4 +10,4 @@ Each model defines its own ordered tiers. An allocation rule may send cost only 
 ## Consequences
 
 - Reports and unit costs leave pass-through objects out of counts and averages, and still show their cost.
-- Peer allocations move cost inside a tier, so a tier's total counts only what arrives from the tier before. Whether peer allocations may form a loop is decided separately.
+- Peer allocations move cost inside a tier, so a tier's total counts only what arrives from the tier before. Peer allocations may not form a loop ([ADR 0004](0004-no-loops-between-peers.md)).

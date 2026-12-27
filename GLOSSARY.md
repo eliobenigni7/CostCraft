@@ -51,11 +51,19 @@ Places whole ledger lines on one cost object of the first tier.
 _Avoid_: Mapping, classification
 
 **Allocation rule**:
-Moves cost from cost objects to others in the next tier, or to peers in the same tier, in proportion to a driver or by following a dimension the cost carries.
+Moves cost from cost objects to others in the next tier, or to peers in the same tier, in proportion to a driver, by fixed shares or amounts, or by following a dimension the cost carries. The rules of one cost object run in a set order, each on what the earlier ones did not claim.
 _Avoid_: Distribution, split
 
+**Claimed cost**:
+The part of a cost object's cost that a rule takes on. If the rule cannot be applied, its claimed cost stays unallocated and is not offered to the next rule.
+_Avoid_: Allocated cost (which has reached its targets)
+
+**Matching dimension**:
+A dimension shared by sources and targets that keeps each part of the cost among its own targets, such as a site's servers and the applications hosted there.
+_Avoid_: Join key, locality
+
 **Peer allocation**:
-An allocation between two cost objects of the same tier, such as an integration platform charged to the applications that use it. It does not add to the tier's total.
+An allocation between two cost objects of the same tier, such as an integration platform charged to the applications that use it. It does not add to the tier's total, and peers never form a loop.
 _Avoid_: Internal charge, intra-tier flow
 
 **Metric**:
@@ -63,11 +71,11 @@ A measured quantity in a period, about one cost object (300 users of an applicat
 _Avoid_: KPI, statistic
 
 **Driver**:
-A metric in the role an allocation rule gives it: the weight by which cost is divided.
+A metric in the role an allocation rule gives it: the weight by which cost is divided. A missing value is not zero: it means the weight is not known.
 _Avoid_: Key, allocation base
 
 **Unallocated cost**:
-Cost that stopped before the last tier, shown where it stopped and with a reason: no match, excluded by choice, no rule, missing driver, or held back on purpose. It is part of the ledger total.
+Cost that stopped before the last tier, shown where it stopped and with a reason: no match, excluded by choice, no rule, no target, unknown value, missing driver, negative driver, shares above what is available, or held back on purpose. It is part of the ledger total.
 _Avoid_: Residual, leftover, unknown
 
 **Trace**:

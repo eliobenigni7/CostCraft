@@ -1,0 +1,15 @@
+# A rule never guesses: what it cannot divide stays unallocated
+
+Established tools hide bad input behind a plausible result: an even split when a driver is unusable, or percentages above 100 quietly rescaled. The totals still balance, so no check catches it. In CostCraft a rule that cannot be applied as written moves nothing. The cost it claimed stays unallocated with the reason, and is not passed to the next rule.
+
+This covers a negative driver value, drivers that are all zero or missing, fixed shares or amounts above what is available, no matching target, and a followed dimension whose value names no cost object.
+
+## Considered options
+
+- **Fall back or rescale, with a warning.** More cost reaches the last tier, but by a criterion nobody chose.
+- **Stop when any driver value is missing.** Nobody pays for a target with unknown data, but three gaps would block two hundred applications. We chose the exception: the targets with a value share the cost, and a warning stays on the rule and in the trace until the gaps are filled. A value of zero is a real value and raises no warning.
+
+## Consequences
+
+- One bad value can hold back a large amount. The interface must lead from the unallocated cost to the values that need fixing.
+- Shares below 100% are valid. What they leave goes to the next rule, and stays unallocated if there is none.
