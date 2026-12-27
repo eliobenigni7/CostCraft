@@ -1,6 +1,6 @@
 # What FOCUS requires of the cost ledger
 
-Research for [issue #7](https://github.com/eliobenigni7/TBMCraft/issues/7). Checked on 2026-12-27 against FOCUS 1.5. Items marked **Inference** are conclusions for TBMCraft, not statements by the source.
+Research for [issue #7](https://github.com/eliobenigni7/CostCraft/issues/7). Checked on 2026-12-27 against FOCUS 1.5. Items marked **Inference** are conclusions for CostCraft, not statements by the source.
 
 ## Answer
 
@@ -41,7 +41,7 @@ Extra provider columns and tags need an open key-value area, not fixed fields.
 - [`ChargeCategory`](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/blob/v1.5/specification/datasets/cost_and_usage/columns/chargecategory.md) is one of Usage, Purchase, Tax, Credit, Adjustment. All five can be positive or negative, and refunds stay in their original category.
 - [`ChargeClass`](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/blob/v1.5/specification/datasets/cost_and_usage/columns/chargeclass.md) says "Correction" only when the row corrects a *closed* billing period. Changes to an open period carry no flag.
 - Corrections come in [three styles](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/blob/v1.5/specification/attributes/correction_handling.md): replacement (a full new snapshot), delta, and ledger (reversal plus re-entry). A generator may [replace open periods and append to closed ones](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/blob/v1.5/specification/attributes/delivery_handling.md). This is why property 8 needs both modes.
-- The specification says replacement [lacks inherent auditability](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/blob/v1.5/specification/attributes/correction_handling.md). TBMCraft must keep old batches itself if it wants to explain a changed figure.
+- The specification says replacement [lacks inherent auditability](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/blob/v1.5/specification/attributes/correction_handling.md). CostCraft must keep old batches itself if it wants to explain a changed figure.
 - [The Cost and Usage column list](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/blob/v1.5/specification/datasets/cost_and_usage/dataset.md) has no pointer from a correcting row to the original row. Invoice Detail has one at invoice level, [`ReferenceInvoiceId`](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/blob/v1.5/specification/datasets/invoice_detail/columns/referenceinvoiceid.md).
 
 ### Periods
@@ -68,7 +68,7 @@ Extra provider columns and tags need an open key-value area, not fixed fields.
 
 - [`Tags`](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/blob/v1.5/specification/datasets/cost_and_usage/columns/tags.md) is one JSON object of finalised tags. A value may be `true` or null, and keys may carry a scheme prefix.
 - Split-cost rows (`AllocatedMethodId`, `AllocatedResourceId` and related columns) [sum back to the origin charge](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/blob/v1.5/specification/attributes/data_generator_calculated_split_cost_allocation_handling.md). A null `AllocatedResourceId` with a method present means [the unallocated remainder](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/blob/v1.5/specification/datasets/cost_and_usage/columns/allocatedresourceid.md).
-- **Inference:** this is allocation done by the provider before import. Mark it, so it is not mistaken for TBMCraft's own.
+- **Inference:** this is allocation done by the provider before import. Mark it, so it is not mistaken for CostCraft's own.
 - Tags and requester columns [may hold personal data](https://github.com/FinOps-Open-Cost-and-Usage-Spec/FOCUS_Spec/blob/v1.5/specification/datasets/cost_and_usage/dataset.md). Import only the tag keys the user picks.
 
 ### What providers actually deliver
